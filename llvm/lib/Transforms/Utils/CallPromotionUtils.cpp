@@ -394,6 +394,16 @@ CallBase &llvm::versionCallSite(CallBase &CB, Value *Callee,
   return versionCallSiteWithCond(CB, Cond, BranchWeights);
 }
 
+static bool hasDroppableTrailingNestArg(const CallBase &CB,
+                                        const Function *Callee) {
+  if (Callee->isVarArg() || CB.isMustTailCall())
+    return false;
+  unsigned NumParams = Callee->getFunctionType()->getNumParams();
+  return CB.arg_size() == NumParams + 1 &&
+         CB.paramHasAttr(NumParams, Attribute::Nest) &&
+         (isa<CallInst>(CB) || isa<InvokeInst>(CB));
+}
+
 bool llvm::isLegalToPromote(const CallBase &CB, Function *Callee,
                             const char **FailureReason) {
   assert(!CB.getCalledFunction() && "Only indirect call sites can be promoted");
@@ -418,8 +428,10 @@ bool llvm::isLegalToPromote(const CallBase &CB, Function *Callee,
   unsigned NumArgs = CB.arg_size();
 
   // Check the number of arguments. The callee and call site must agree on the
-  // number of arguments.
-  if (NumArgs != NumParams && !Callee->isVarArg()) {
+  // number of arguments, unless the call site passes a single trailing `nest`
+  // closure context argument that a plain (non-closure) callee ignores.
+  bool DropTrailingNest = hasDroppableTrailingNestArg(CB, Callee);
+  if (NumArgs != NumParams && !Callee->isVarArg() && !DropTrailingNest) {
     if (FailureReason)
       *FailureReason = "The number of arguments mismatch";
     return false;
@@ -468,6 +480,8 @@ bool llvm::isLegalToPromote(const CallBase &CB, Function *Callee,
     }
   }
   for (; I < NumArgs; I++) {
+    if (DropTrailingNest && I == NumParams)
+      continue;
     // Vararg functions can have more arguments than parameters.
     assert(Callee->isVarArg());
     if (CB.paramHasAttr(I, Attribute::StructRet)) {
@@ -523,6 +537,91 @@ CallBase &llvm::promoteCall(CallBase &CB, Function *Callee,
   // Save the return types of the call site and callee.
   Type *CallSiteRetTy = CB.getType();
   Type *CalleeRetTy = Callee->getReturnType();
+
+  // If the indirect call passed a trailing `nest` argument that the direct
+  // callee does not take, rebuild the call/invoke without that trailing arg.
+  if (hasDroppableTrailingNestArg(CB, Callee)) {
+    auto *CalleeType = Callee->getFunctionType();
+    unsigned CalleeParamNum = CalleeType->getNumParams();
+    LLVMContext &Ctx = Callee->getContext();
+    const AttributeList &CallerPAL = CB.getAttributes();
+    SmallVector<Value *, 8> Args;
+    SmallVector<AttributeSet, 8> NewArgAttrs;
+    Args.reserve(CalleeParamNum);
+    NewArgAttrs.reserve(CalleeParamNum);
+
+    for (unsigned ArgNo = 0; ArgNo < CalleeParamNum; ++ArgNo) {
+      Value *Arg = CB.getArgOperand(ArgNo);
+      Type *FormalTy = CalleeType->getParamType(ArgNo);
+      Type *ActualTy = Arg->getType();
+      if (FormalTy != ActualTy) {
+        Arg = CastInst::CreateBitOrPointerCast(Arg, FormalTy, "",
+                                               CB.getIterator());
+        AttrBuilder ArgAttrs(Ctx, CallerPAL.getParamAttrs(ArgNo));
+        ArgAttrs.remove(AttributeFuncs::typeIncompatible(
+            FormalTy, CallerPAL.getParamAttrs(ArgNo)));
+        if (ArgAttrs.getByValType())
+          ArgAttrs.addByValAttr(Callee->getParamByValType(ArgNo));
+        if (ArgAttrs.getInAllocaType())
+          ArgAttrs.addInAllocaAttr(Callee->getParamInAllocaType(ArgNo));
+        NewArgAttrs.push_back(AttributeSet::get(Ctx, ArgAttrs));
+      } else {
+        NewArgAttrs.push_back(CallerPAL.getParamAttrs(ArgNo));
+      }
+      Args.push_back(Arg);
+    }
+
+    AttrBuilder RAttrs(Ctx, CallerPAL.getRetAttrs());
+    if (!CallSiteRetTy->isVoidTy() && CallSiteRetTy != CalleeRetTy)
+      RAttrs.remove(AttributeFuncs::typeIncompatible(CalleeRetTy,
+                                                     CallerPAL.getRetAttrs()));
+
+    SmallVector<OperandBundleDef, 1> OpBundles;
+    CB.getOperandBundlesAsDefs(OpBundles);
+
+    CallBase *NewCall;
+    if (auto *II = dyn_cast<InvokeInst>(&CB)) {
+      NewCall = InvokeInst::Create(Callee, II->getNormalDest(),
+                                   II->getUnwindDest(), Args, OpBundles, "",
+                                   II->getIterator());
+    } else {
+      auto *CI = cast<CallInst>(&CB);
+      auto *NewCI =
+          CallInst::Create(Callee, Args, OpBundles, "", CI->getIterator());
+      NewCI->setTailCallKind(CI->getTailCallKind());
+      NewCall = NewCI;
+    }
+    NewCall->takeName(&CB);
+    NewCall->setCallingConv(CB.getCallingConv());
+    NewCall->setAttributes(AttributeList::get(Ctx, CallerPAL.getFnAttrs(),
+                                              AttributeSet::get(Ctx, RAttrs),
+                                              NewArgAttrs));
+    NewCall->copyMetadata(CB);
+    NewCall->setDebugLoc(CB.getDebugLoc());
+
+    if (!CallSiteRetTy->isVoidTy()) {
+      if (CallSiteRetTy != CalleeRetTy) {
+        SmallVector<User *, 16> UsersToUpdate(CB.users());
+        BasicBlock::iterator InsertBefore;
+        if (auto *Invoke = dyn_cast<InvokeInst>(NewCall))
+          InsertBefore =
+              SplitEdge(Invoke->getParent(), Invoke->getNormalDest())->begin();
+        else
+          InsertBefore = std::next(NewCall->getIterator());
+        auto *Cast = CastInst::CreateBitOrPointerCast(NewCall, CallSiteRetTy,
+                                                      "", InsertBefore);
+        if (RetBitCast)
+          *RetBitCast = Cast;
+        for (User *U : UsersToUpdate)
+          U->replaceUsesOfWith(&CB, Cast);
+      } else {
+        CB.replaceAllUsesWith(NewCall);
+      }
+    }
+
+    CB.eraseFromParent();
+    return *NewCall;
+  }
 
   // Change the function type of the call site the match that of the callee.
   CB.mutateFunctionType(Callee->getFunctionType());

@@ -2159,17 +2159,54 @@ static void updateCallerBFI(BasicBlock *CallSiteBlock,
       EntryClone, CallerBFI->getBlockFreq(CallSiteBlock), ClonedBBs);
 }
 
+/// Recover the absolute count for a cloned ROG forwarding call when the
+/// original shim's remaining entry count is smaller than the inlined callsite.
+static void preserveRogForwardingCount(Function &Callee,
+                                       const ValueToValueMapTy &VMap,
+                                       uint64_t Count) {
+  if (Callee.size() != 1 || !isa<ReturnInst>(Callee.front().getTerminator()))
+    return;
+
+  // The attribute identifies generated shims. Verify the forwarding shape
+  // still holds after intervening optimization, which may have inlined the
+  // original target or introduced additional calls.
+  CallInst *Forward = nullptr;
+  for (Instruction &I : Callee.front()) {
+    if (isa<DbgInfoIntrinsic>(I))
+      continue;
+    if (auto *Call = dyn_cast<CallBase>(&I)) {
+      Function *Target = Call->getCalledFunction();
+      if (Forward || !isa<CallInst>(Call) || !Target || Target->isIntrinsic())
+        return;
+      Forward = cast<CallInst>(Call);
+    } else if (I.mayHaveSideEffects() || I.mayReadFromMemory()) {
+      return;
+    }
+  }
+  if (!Forward)
+    return;
+  if (auto *Clone = dyn_cast_or_null<CallBase>(VMap.lookup(Forward)))
+    setFittedBranchWeights(*Clone, {Count}, /*IsExpected=*/false);
+}
+
 /// Update the branch metadata for cloned call instructions.
 static void updateCallProfile(Function *Callee, const ValueToValueMapTy &VMap,
                               const uint64_t &CalleeEntryCount,
                               const CallBase &TheCall, ProfileSummaryInfo *PSI,
                               BlockFrequencyInfo *CallerBFI) {
-  if (CalleeEntryCount < 1)
+  bool IsRogSampleForwarder =
+      PSI && PSI->hasSampleProfile() &&
+      Callee->hasFnAttribute("rog-pgo-forwarding-shim");
+  if (CalleeEntryCount < 1 && !IsRogSampleForwarder)
     return;
   auto CallSiteCount =
       PSI ? PSI->getProfileCount(TheCall, CallerBFI) : std::nullopt;
-  int64_t CallCount = std::min(CallSiteCount.value_or(0), CalleeEntryCount);
-  updateProfileCallee(Callee, -CallCount, &VMap);
+  if (CalleeEntryCount > 0) {
+    int64_t CallCount = std::min(CallSiteCount.value_or(0), CalleeEntryCount);
+    updateProfileCallee(Callee, -CallCount, &VMap);
+  }
+  if (IsRogSampleForwarder && CallSiteCount && *CallSiteCount > CalleeEntryCount)
+    preserveRogForwardingCount(*Callee, VMap, *CallSiteCount);
 }
 
 void llvm::updateProfileCallee(

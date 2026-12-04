@@ -1,13 +1,9 @@
 ; RUN: llc -O3 -verify-machineinstrs < %s | FileCheck %s --check-prefixes=CHECK,SMALL
 ; RUN: llc -O3 -verify-machineinstrs -code-model=large < %s | FileCheck %s --check-prefixes=CHECK,LARGE
 
-; A "rog-stack-check" function calls rog_morestack_abi BEFORE it establishes
-; RBP, so the GC's frame-pointer walk drops this function's caller at that
-; call. adjustForROGPrologue emits a prologue-entry stackmap record (ID bit
-; 62 -> compact-record flag bit 0) at the call's return
-; point; its only location is a Direct describing the incoming
-; stack-argument area [entry_rsp + 8, entry_rsp + 8 + args), and the set is
-; empty when the function takes no stack arguments.
+; The entry stack map selects the temporary frame built by morestack.
+; Its Direct location starts at the incoming stack arguments, 16 bytes
+; above the synthetic frame pointer used as its stack-map SP base.
 
 target triple = "x86_64-unknown-linux-gnu"
 
@@ -15,8 +11,8 @@ declare rogcc void @bar()
 declare void @use(ptr)
 declare token @llvm.experimental.gc.statepoint.p0(i64, i32, ptr, i32, i32, ...)
 
-; Eight pointer arguments fill ROG's GPR argument registers; %s0 and %s1
-; land in incoming fixed stack slots (16 bytes of stack arguments).
+; Seven pointer arguments fill ROG's GPR argument registers. %a7, %s0, and
+; %s1 land in incoming fixed stack slots (24 bytes of stack arguments).
 define rogcc ptr @grow_with_stack_args(
     ptr %a0, ptr %a1, ptr %a2, ptr %a3,
     ptr %a4, ptr %a5, ptr %a6, ptr %a7,
@@ -59,16 +55,16 @@ entry:
   ret ptr %a1
 }
 
-; The per-function compact blobs follow the function bodies. Version 0x55;
+; The per-function compact blobs follow the function bodies. Version 0x56;
 ; the Direct arg-area slot is (kind 2, reserved 0, DWARF reg 7 = RSP,
-; offset 8, size 16); the record at the morestack return point carries
+; offset 16, size 24); the record at the morestack return point carries
 ; separate root/object indices followed by prologue flag 1. Body records
 ; select the nonempty function object set; entry records must select empty
 ; because RBP/RSP do not yet describe the body frame at rog_morestack_abi.
 ; CHECK:         .section .llvm_stackmaps,"ao",@progbits,grow_with_stack_args
-; CHECK:         .byte 85
-; CHECK:         .long 8
-; CHECK-NEXT:    .long 16
+; CHECK:         .byte 86
+; CHECK:         .long 16
+; CHECK-NEXT:    .long 24
 ; CHECK:         .long {{.*}}-grow_with_stack_args
 ; CHECK-NEXT:    .long {{[0-9]+}}
 ; CHECK-NEXT:    .long 1
@@ -79,7 +75,7 @@ entry:
 ; CHECK-NEXT:    .long 1
 
 ; CHECK:         .section .llvm_stackmaps,"ao",@progbits,grow_reg_only
-; CHECK:         .byte 85
+; CHECK:         .byte 86
 ; CHECK:         .long {{.*}}-grow_reg_only
 ; CHECK-NEXT:    .long {{[0-9]+}}
 ; CHECK-NEXT:    .long 1
@@ -111,7 +107,7 @@ attributes #0 = { "rog-stack-check" "frame-pointer"="all" }
 ; Prologue exclusion also applies if an ID carries both the entry bit and
 ; the authoritative-object bit. Keep the Direct root, but select no objects.
 ; CHECK:         .section .llvm_stackmaps,"ao",@progbits,explicit_entry_id
-; CHECK:         .byte 85
+; CHECK:         .byte 86
 ; CHECK:         .long {{.*}}-explicit_entry_id
 ; CHECK-NEXT:    .long 1
 ; CHECK-NEXT:    .long 0

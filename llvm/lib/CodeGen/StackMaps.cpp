@@ -923,7 +923,7 @@ void StackMaps::serializeToStackMapSectionPerFunction() {
          "per-function callsite count must cover all records");
 }
 
-/// ROG compact stackmap 0x55: each function owns its roots, stack objects,
+/// ROG compact stackmap 0x56: each function owns its roots, stack objects,
 /// deduplicated root/object bitmaps, and safepoint records. The root projection
 /// preserves the old location order and values. Objects from per-PC Direct
 /// descriptors and the function table share a normalized scan-range encoding;
@@ -1125,7 +1125,7 @@ void StackMaps::emitCompactFunctionBlob(MCStreamer &OS, const MCSymbol *FnSym,
 
   OS.emitValueToAlignment(Align(8));
   OS.AddComment("ROG compact stackmap version");
-  OS.emitIntValue(0x55, 1);
+  OS.emitIntValue(0x56, 1);
   OS.emitIntValue(0, 1);
   OS.emitInt16(64);
   OS.emitInt32(checkedCount(BlobBytes));

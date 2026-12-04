@@ -3818,34 +3818,12 @@ void X86FrameLowering::adjustForROGPrologue(
         .addExternalSymbol(kROGStackCheckFn);
   }
 
-  // ROG precise GC: a stackmap record at the stack-growth call's return
-  // point. The frame-pointer chain drops this function's caller at that call
-  // (no RBP link exists yet), and the GC's frame walk recovers the caller
-  // from the return address at [entry_rsp]; this record is the walk's
-  // positive identification of the shape, and its Direct location describes
-  // THIS function's incoming stack-argument area
-  // [entry_rsp + 8, entry_rsp + 8 + args) -- the one span of the combined
-  // region no other record describes (the function is stopped at its entry,
-  // where it has no safepoint records, and the caller's record deliberately
-  // omits handed-off outgoing arguments). Not one instruction of the check
-  // sequence moves RSP, so RSP at this call IS the entry RSP and the record
-  // needs no frame geometry: the runtime evaluates it at the recovered entry
-  // RSP (see scan_morestack_frame in the runtime). Emitted for every
-  // GC-managed ("rog" strategy) function, argument area or not: an empty
-  // record still says "no stack arguments" and self-describes the object as
-  // built by a toolchain that emits argument records, which is what lets the
-  // walk drop the combined region's conservative scan without trusting
-  // toolchain provenance.
-  //
-  // Functions WITHOUT a GC strategy (the Rust runtime and std built by
-  // ROG's rustc, which carry the same stack check) get no record: the GC
-  // walk never consumes stack maps for Rust frames (it identifies their
-  // stack-growth callsites by instruction bytes and scans conservatively),
-  // and emitting one would materialize an .llvm_stackmaps section with an
-  // 8-byte absolute relocation to the function symbol -- which rust-lld
-  // rejects for preemptible symbols when linking libstd as a PIC dylib
-  // (R_X86_64_64 in a read-only section; ROG's own link uses -z notext and
-  // never hits this).
+  // The runtime wrapper links a temporary frame for the callee. The
+  // scanner's SP base for that record is the synthetic frame pointer, one
+  // slot below the original entry SP. Incoming stack arguments start two
+  // slots above the synthetic frame pointer. Body locals and register-save
+  // slots do not exist at this PC.
+  // Functions without a GC strategy use the runtime's conservative fallback.
   if (MF.getFunction().hasGC()) {
     MachineInstrBuilder StackMapMIB =
         BuildMI(allocMBB, DL, TII.get(TargetOpcode::STACKMAP))
@@ -3855,7 +3833,7 @@ void X86FrameLowering::adjustForROGPrologue(
             MF.getInfo<X86MachineFunctionInfo>()->getArgumentStackSize())
       StackMapMIB.addImm(StackMaps::DirectMemRefOp)
           .addReg(X86::RSP)
-          .addImm(SlotSize) // Skip the return-address slot.
+          .addImm(2 * SlotSize) // Skip saved RBP and the return PC.
           .addImm(StackMaps::ConstantOp)
           .addImm(ArgBytes); // Size annotation, folded into the Direct slot.
   }

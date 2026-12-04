@@ -6,7 +6,7 @@
 ; occupies bits 65..129; the safepoint's Direct set occupies bits 0..64.
 ;
 ; CHECK: .section .llvm_stackmaps,"ao",@progbits,wide
-; CHECK: .byte 85
+; CHECK: .byte 86
 ; CHECK-NEXT: .byte 0
 ; CHECK-NEXT: .short 64
 ; CHECK-NEXT: .long 4088

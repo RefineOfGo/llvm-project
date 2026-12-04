@@ -445,7 +445,7 @@ private:
   /// is empty (true for ROG's deopt-pointer maps).
   void serializeToStackMapSectionPerFunction();
 
-  /// Emit a version 0x55 function blob containing root and stack-object
+  /// Emit a compact function blob containing root and stack-object
   /// dictionaries, independent root/object bitmap sets, and safepoint records.
   /// See the definition for the exact layout. `StartIdx` is the function's
   /// first record in `CSInfos`.

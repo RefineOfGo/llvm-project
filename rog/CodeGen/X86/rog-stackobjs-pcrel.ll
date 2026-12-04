@@ -9,7 +9,7 @@
 ; field-relative function address, without an independent PC/object side table.
 ;
 ; CHECK: .section .llvm_stackmaps,"ao",@progbits,live
-; CHECK: .byte 85
+; CHECK: .byte 86
 ; CHECK-NEXT: .byte 0
 ; CHECK-NEXT: .short 64
 ; CHECK-NEXT: .long 152

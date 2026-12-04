@@ -5,7 +5,7 @@
 ; original offset for owner attribution after rounding the Direct inward.
 ;
 ; CHECK: .section .llvm_stackmaps,"ao",@progbits,inward
-; CHECK: .byte 85
+; CHECK: .byte 86
 ; CHECK-NEXT: .byte 0
 ; CHECK-NEXT: .short 64
 ; CHECK-NEXT: .long 184

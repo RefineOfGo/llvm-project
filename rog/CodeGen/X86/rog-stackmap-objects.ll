@@ -9,7 +9,7 @@
 ; size in its roots and selects the original function-wide object set.
 ;
 ; CHECK: .section .llvm_stackmaps,"ao",@progbits,mixed_stack_objects
-; CHECK: .byte 85
+; CHECK: .byte 86
 ; CHECK-NEXT: .byte 0
 ; CHECK-NEXT: .short 64
 ; CHECK-NEXT: .long 240
@@ -101,7 +101,7 @@ declare void @llvm.experimental.stackmap(i64, i32, ...)
 ; An empty precise record still references two explicit empty sets, without
 ; allocating bitmap words when the dictionaries themselves are empty.
 ; CHECK: .section .llvm_stackmaps,"ao",@progbits,empty
-; CHECK: .byte 85
+; CHECK: .byte 86
 ; CHECK-NEXT: .byte 0
 ; CHECK-NEXT: .short 64
 ; CHECK-NEXT: .long 80

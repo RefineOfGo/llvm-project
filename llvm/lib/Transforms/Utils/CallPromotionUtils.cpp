@@ -801,7 +801,7 @@ CallBase &llvm::promoteCallWithVTableCmp(CallBase &CB, Instruction *VPtr,
   return promoteCall(NewInst, Callee);
 }
 
-bool llvm::tryPromoteCall(CallBase &CB) {
+CallBase *llvm::tryPromoteCall(CallBase &CB) {
   assert(!CB.getCalledFunction());
   Module *M = CB.getCaller()->getParent();
   const DataLayout &DL = M->getDataLayout();
@@ -809,52 +809,51 @@ bool llvm::tryPromoteCall(CallBase &CB) {
 
   LoadInst *VTableEntryLoad = dyn_cast<LoadInst>(Callee);
   if (!VTableEntryLoad)
-    return false; // Not a vtable entry load.
+    return nullptr; // Not a vtable entry load.
   Value *VTableEntryPtr = VTableEntryLoad->getPointerOperand();
   APInt VTableOffset(DL.getIndexTypeSizeInBits(VTableEntryPtr->getType()), 0);
   Value *VTableBasePtr = VTableEntryPtr->stripAndAccumulateConstantOffsets(
       DL, VTableOffset, /* AllowNonInbounds */ true);
   LoadInst *VTablePtrLoad = dyn_cast<LoadInst>(VTableBasePtr);
   if (!VTablePtrLoad)
-    return false; // Not a vtable load.
+    return nullptr; // Not a vtable load.
   Value *Object = VTablePtrLoad->getPointerOperand();
   APInt ObjectOffset(DL.getIndexTypeSizeInBits(Object->getType()), 0);
   Value *ObjectBase = Object->stripAndAccumulateConstantOffsets(
       DL, ObjectOffset, /* AllowNonInbounds */ true);
   if (!(isa<AllocaInst>(ObjectBase) && ObjectOffset == 0))
     // Not an Alloca or the offset isn't zero.
-    return false;
+    return nullptr;
 
   // Look for the vtable pointer store into the object by the ctor.
   BasicBlock::iterator BBI(VTablePtrLoad);
   Value *VTablePtr = FindAvailableLoadedValue(
       VTablePtrLoad, VTablePtrLoad->getParent(), BBI, 0, nullptr, nullptr);
   if (!VTablePtr || !VTablePtr->getType()->isPointerTy())
-    return false; // No vtable found.
+    return nullptr; // No vtable found.
   APInt VTableOffsetGVBase(DL.getIndexTypeSizeInBits(VTablePtr->getType()), 0);
   Value *VTableGVBase = VTablePtr->stripAndAccumulateConstantOffsets(
       DL, VTableOffsetGVBase, /* AllowNonInbounds */ true);
   GlobalVariable *GV = dyn_cast<GlobalVariable>(VTableGVBase);
   if (!(GV && GV->isConstant() && GV->hasDefinitiveInitializer()))
     // Not in the form of a global constant variable with an initializer.
-    return false;
+    return nullptr;
 
   APInt VTableGVOffset = VTableOffsetGVBase + VTableOffset;
   if (!(VTableGVOffset.getActiveBits() <= 64))
-    return false; // Out of range.
+    return nullptr; // Out of range.
 
   Function *DirectCallee = nullptr;
   std::tie(DirectCallee, std::ignore) =
       getFunctionAtVTableOffset(GV, VTableGVOffset.getZExtValue(), *M);
   if (!DirectCallee)
-    return false; // No function pointer found.
+    return nullptr; // No function pointer found.
 
   if (!isLegalToPromote(CB, DirectCallee))
-    return false;
+    return nullptr;
 
   // Success.
-  promoteCall(CB, DirectCallee);
-  return true;
+  return &promoteCall(CB, DirectCallee);
 }
 
 #undef DEBUG_TYPE

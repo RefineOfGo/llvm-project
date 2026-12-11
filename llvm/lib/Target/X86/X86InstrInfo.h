@@ -760,10 +760,13 @@ private:
   ///   CMP %1, %2   and  %3 = SUB %1, %2
   ///   TEST %1, %1  and  %2 = SUB %1, 0
   ///   CMP %1, %2   and  %3 = SUB %2, %1  ; IsSwapped=true
+  /// If \p OI produces matching ZF/SF/OF/PF flags but does not produce the same
+  /// CF as \p FlagI (e.g., DEC/INC/ADD), sets \p NoCarryFlag to true so callers
+  /// reject condition codes and users that depend on CF.
   bool isRedundantFlagInstr(const MachineInstr &FlagI, Register SrcReg,
                             Register SrcReg2, int64_t ImmMask, int64_t ImmValue,
                             const MachineInstr &OI, bool *IsSwapped,
-                            int64_t *ImmDelta) const;
+                            int64_t *ImmDelta, bool *NoCarryFlag) const;
 
   /// Commute operands of \p MI for memory fold.
   ///

@@ -4930,7 +4930,9 @@ bool X86InstrInfo::isRedundantFlagInstr(const MachineInstr &FlagI,
                                         Register SrcReg, Register SrcReg2,
                                         int64_t ImmMask, int64_t ImmValue,
                                         const MachineInstr &OI, bool *IsSwapped,
-                                        int64_t *ImmDelta) const {
+                                        int64_t *ImmDelta,
+                                        bool *NoCarryFlag) const {
+  *NoCarryFlag = false;
   switch (OI.getOpcode()) {
   case X86::CMP64rr:
   case X86::CMP32rr:
@@ -4997,6 +4999,70 @@ bool X86InstrInfo::isRedundantFlagInstr(const MachineInstr &FlagI,
       }
     }
     return FlagI.isIdenticalTo(OI);
+  }
+  CASE_ND(DEC64r)
+  CASE_ND(DEC32r)
+  CASE_ND(DEC16r)
+  CASE_ND(DEC8r)
+  CASE_ND(INC64r)
+  CASE_ND(INC32r)
+  CASE_ND(INC16r)
+  CASE_ND(INC8r)
+  CASE_ND(ADD64ri32)
+  CASE_ND(ADD32ri)
+  CASE_ND(ADD16ri)
+  CASE_ND(ADD8ri) {
+    // DEC r, INC r, and ADD r, imm (for imm != 0, INT_MIN) set ZF/SF/OF/PF
+    // identically to SUB r, 1 / SUB r, -1 / SUB r, -imm, except CF differs.
+    if (ImmMask == 0 || OI.getOperand(1).getReg() != SrcReg ||
+        OI.getOperand(1).getSubReg() != 0 ||
+        FlagI.getOperand(0).getSubReg() != 0 ||
+        (FlagI.getNumOperands() > 1 && FlagI.getOperand(1).isReg() &&
+         FlagI.getOperand(1).getSubReg() != 0))
+      return false;
+
+    unsigned BitWidth = 0;
+    int64_t OIValue = 0;
+    switch (OI.getOpcode()) {
+    default:
+      llvm_unreachable("Unexpected opcode");
+    CASE_ND(DEC64r) BitWidth = 64; OIValue = 1; break;
+    CASE_ND(DEC32r) BitWidth = 32; OIValue = 1; break;
+    CASE_ND(DEC16r) BitWidth = 16; OIValue = 1; break;
+    CASE_ND(DEC8r)  BitWidth = 8;  OIValue = 1; break;
+    CASE_ND(INC64r) BitWidth = 64; OIValue = -1; break;
+    CASE_ND(INC32r) BitWidth = 32; OIValue = -1; break;
+    CASE_ND(INC16r) BitWidth = 16; OIValue = -1; break;
+    CASE_ND(INC8r)  BitWidth = 8;  OIValue = -1; break;
+    CASE_ND(ADD64ri32) BitWidth = 64; break;
+    CASE_ND(ADD32ri)   BitWidth = 32; break;
+    CASE_ND(ADD16ri)   BitWidth = 16; break;
+    CASE_ND(ADD8ri)    BitWidth = 8;  break;
+    }
+
+    int64_t SignedMin = APInt::getSignedMinValue(BitWidth).getSExtValue();
+    int64_t SignedMax = APInt::getSignedMaxValue(BitWidth).getSExtValue();
+    if (OIValue == 0) {
+      if (!OI.getOperand(2).isImm())
+        return false;
+      int64_t AddImm = SignExtend64(OI.getOperand(2).getImm(), BitWidth);
+      if (AddImm == 0 || AddImm == SignedMin)
+        return false;
+      OIValue = -AddImm;
+    }
+
+    int64_t SignedCmp = SignExtend64(ImmValue, BitWidth);
+    if (SignedCmp == OIValue) {
+      *ImmDelta = 0;
+    } else if (OIValue > SignedMin && SignedCmp == OIValue - 1) {
+      *ImmDelta = -1;
+    } else if (OIValue < SignedMax && SignedCmp == OIValue + 1) {
+      *ImmDelta = 1;
+    } else {
+      return false;
+    }
+    *NoCarryFlag = true;
+    return true;
   }
   default:
     return false;
@@ -5365,6 +5431,7 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
   SmallVector<std::pair<MachineInstr *, unsigned>, 4> InstsToUpdate;
   bool NoSignFlag = false;
   bool ClearsOverflowFlag = false;
+  bool NoCarryFlag = false;
   bool ShouldUpdateCC = false;
   bool IsSwapped = false;
   bool HasNF = Subtarget.hasNF();
@@ -5439,9 +5506,60 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
         //     ...           // EFLAGS not changed
         //     cmp x, y      // <-- can be removed
         if (isRedundantFlagInstr(CmpInstr, SrcReg, SrcReg2, CmpMask, CmpValue,
-                                 Inst, &IsSwapped, &ImmDelta)) {
-          Sub = &Inst;
-          break;
+                                 Inst, &IsSwapped, &ImmDelta, &NoCarryFlag)) {
+          // When reusing a partial-flag instruction (DEC/INC/ADD), verify that
+          // CmpInstr's EFLAGS users actually accept (ImmDelta, NoCarryFlag)
+          // before committing to Inst; otherwise fall through so APX NF
+          // conversion can continue scanning to an earlier flag producer.
+          bool Compatible = true;
+          if (NoCarryFlag) {
+            bool MayLiveOut = true;
+            for (const MachineInstr &U : make_range(
+                     std::next(MachineBasicBlock::iterator(CmpInstr)),
+                     CmpMBB.end())) {
+              bool Mod = U.modifiesRegister(X86::EFLAGS, TRI);
+              bool Use = U.readsRegister(X86::EFLAGS, TRI);
+              if (!Use && Mod) {
+                MayLiveOut = false;
+                break;
+              }
+              if (Use) {
+                X86::CondCode CC = X86::getCondFromMI(U);
+                if (CC == X86::COND_INVALID || CC == X86::COND_A ||
+                    CC == X86::COND_AE || CC == X86::COND_B ||
+                    CC == X86::COND_BE) {
+                  Compatible = false;
+                  break;
+                }
+                if (ImmDelta == 1 && CC != X86::COND_L && CC != X86::COND_GE) {
+                  Compatible = false;
+                  break;
+                }
+                if (ImmDelta == -1 && CC != X86::COND_G && CC != X86::COND_LE) {
+                  Compatible = false;
+                  break;
+                }
+              }
+              if (Mod || U.killsRegister(X86::EFLAGS, TRI)) {
+                MayLiveOut = false;
+                break;
+              }
+            }
+            if (Compatible && MayLiveOut) {
+              for (const MachineBasicBlock *Succ : CmpMBB.successors())
+                if (Succ->isLiveIn(X86::EFLAGS)) {
+                  Compatible = false;
+                  break;
+                }
+            }
+          }
+          if (Compatible) {
+            Sub = &Inst;
+            break;
+          }
+          IsSwapped = false;
+          ImmDelta = 0;
+          NoCarryFlag = false;
         }
 
         // MOV32r0 is implemented with xor which clobbers condition code. It is
@@ -5509,7 +5627,8 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
 
     // EFLAGS is used by this instruction.
     X86::CondCode OldCC = X86::getCondFromMI(Instr);
-    if ((MI || IsSwapped || ImmDelta != 0) && OldCC == X86::COND_INVALID)
+    if ((MI || IsSwapped || ImmDelta != 0 || NoCarryFlag) &&
+        OldCC == X86::COND_INVALID)
       return false;
 
     X86::CondCode ReplacementCC = X86::COND_INVALID;
@@ -5579,7 +5698,7 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
         ReplacementCC = X86::COND_LE;
         break;
       case X86::COND_B: // x <u (C + 1)  -->  x <=u C
-        if (ImmDelta != 1 || CmpValue == 0)
+        if (NoCarryFlag || ImmDelta != 1 || CmpValue == 0)
           return false;
         ReplacementCC = X86::COND_BE;
         break;
@@ -5589,7 +5708,7 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
         ReplacementCC = X86::COND_G;
         break;
       case X86::COND_AE: // x >=u (C + 1)  -->  x >u C
-        if (ImmDelta != 1 || CmpValue == 0)
+        if (NoCarryFlag || ImmDelta != 1 || CmpValue == 0)
           return false;
         ReplacementCC = X86::COND_A;
         break;
@@ -5599,7 +5718,8 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
         ReplacementCC = X86::COND_GE;
         break;
       case X86::COND_A: // x >u (C - 1)  -->  x >=u C
-        if (ImmDelta != -1 || APInt::getMaxValue(BitWidth) == CmpValue)
+        if (NoCarryFlag || ImmDelta != -1 ||
+            APInt::getMaxValue(BitWidth) == CmpValue)
           return false;
         ReplacementCC = X86::COND_AE;
         break;
@@ -5609,7 +5729,8 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
         ReplacementCC = X86::COND_L;
         break;
       case X86::COND_BE: // x <=u (C - 1)  -->  x <u C
-        if (ImmDelta != -1 || APInt::getMaxValue(BitWidth) == CmpValue)
+        if (NoCarryFlag || ImmDelta != -1 ||
+            APInt::getMaxValue(BitWidth) == CmpValue)
           return false;
         ReplacementCC = X86::COND_B;
         break;
@@ -5617,6 +5738,16 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
         return false;
       }
       ShouldUpdateCC = true;
+    } else if (NoCarryFlag) {
+      switch (OldCC) {
+      default:
+        break;
+      case X86::COND_A:
+      case X86::COND_AE:
+      case X86::COND_B:
+      case X86::COND_BE:
+        return false;
+      }
     }
 
     if (ShouldUpdateCC && ReplacementCC != OldCC) {
@@ -5632,9 +5763,9 @@ bool X86InstrInfo::optimizeCompareInstr(MachineInstr &CmpInstr, Register SrcReg,
     }
   }
 
-  // If we have to update users but EFLAGS is live-out abort, since we cannot
-  // easily find all of the users.
-  if ((MI != nullptr || ShouldUpdateCC) && FlagsMayLiveOut) {
+  // If we have to update users or restrict flags (e.g. CF differs) and EFLAGS
+  // is live-out, abort since we cannot easily find all of the users.
+  if ((MI != nullptr || ShouldUpdateCC || NoCarryFlag) && FlagsMayLiveOut) {
     for (MachineBasicBlock *Successor : CmpMBB.successors())
       if (Successor->isLiveIn(X86::EFLAGS))
         return false;

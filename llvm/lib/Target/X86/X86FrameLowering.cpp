@@ -4510,10 +4510,14 @@ void X86FrameLowering::emitSplitBodyEpilogue(MachineFunction &MF,
     ScanIt = PI;
   }
 
-  // Restore RSP to point at the saved CSRs (or RBP if no CSRs were pushed).
-  // Using LEA/MOV from RBP never clobbers EFLAGS.
+  // Split FP excludes stack realignment and variable-sized frames. Undo the
+  // body allocation using the normal SP update, keeping RBP-relative recovery
+  // for live flags and adjustments that would require multiple instructions.
   if (NumBytes) {
-    if (CSSize) {
+    if (NumBytes <= MaxSPChunk &&
+        !flagsNeedToBePreservedBeforeTheTerminators(MBB)) {
+      emitSPUpdate(MBB, FirstCSPop, DL, NumBytes, /*InEpilogue=*/true);
+    } else if (CSSize) {
       addRegOffset(BuildMI(MBB, FirstCSPop, DL, TII.get(X86::LEA64r), X86::RSP),
                    X86::RBP, false, -(int64_t)CSSize)
           .setMIFlag(MachineInstr::FrameDestroy);

@@ -66,13 +66,14 @@ public:
   class ExtraRegInfo final {
     // RegInfo - Keep additional information about each live range.
     struct RegInfo {
-      LiveRangeStage Stage = RS_New;
+      LiveRangeStage Stage : 8;
+      unsigned CSRComplement : 1;
 
       // Cascade - Eviction loop prevention. See
       // canEvictInterferenceBasedOnCost().
       unsigned Cascade = 0;
 
-      RegInfo() = default;
+      RegInfo() : Stage(RS_New), CSRComplement(false) {}
     };
 
     IndexedMap<RegInfo, VirtReg2IndexFunctor> Info;
@@ -86,6 +87,13 @@ public:
 
     LiveRangeStage getStage(const LiveInterval &VirtReg) const {
       return getStage(VirtReg.reg());
+    }
+
+    bool isCSRComplement(Register Reg) const { return Info[Reg].CSRComplement; }
+
+    void setCSRComplement(Register Reg) {
+      setStage(Reg, RS_Split);
+      Info[Reg].CSRComplement = true;
     }
 
     void setStage(Register Reg, LiveRangeStage Stage) {
@@ -263,8 +271,8 @@ private:
   /// class.
   SmallVector<GlobalSplitCandidate, 32> GlobalCand;
 
-  /// Cached result of whether MF has a shrink-wrap-eligible fast path.
-  std::optional<bool> HasShrinkWrapFastPath;
+  /// Estimated frequency of exits that can avoid CSR saves.
+  std::optional<BlockFrequency> ShrinkWrapFastPathFreq;
 
   enum : unsigned { NoCand = ~0u };
 
@@ -358,11 +366,14 @@ private:
   bool trySplitAroundHintReg(MCRegister Hint, const LiveInterval &VirtReg,
                              SmallVectorImpl<Register> &NewVRegs,
                              AllocationOrder &Order);
+
+  /// Estimate how often pre-splitting could defer saving CSR.
+  BlockFrequency getShrinkWrapFastPathFreq(MCRegister CSR);
+
   /// Pre-split a live range assigned to a CSR around a caller-saved register on
   /// entry/fast paths to enable shrink-wrapping. If a caller-saved register can
   /// be assigned directly without splitting, sets \p OutDirectReg and returns
   /// true.
-  bool hasShrinkWrapFastPath();
   bool trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
                                 AllocationOrder &Order, MCRegister CSRPhysReg,
                                 SmallVectorImpl<Register> &NewVRegs,

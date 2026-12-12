@@ -416,6 +416,7 @@ void RAGreedy::ExtraRegInfo::LRE_DidCloneVirtReg(Register New, Register Old) {
   // than the original, so they should get a new chance at being assigned.
   // same stage as the parent.
   Info[Old].Stage = RS_Assign;
+  Info[Old].CSRComplement = false;
   Info.grow(New.id());
   Info[New] = Info[Old];
 }
@@ -452,7 +453,9 @@ unsigned DefaultPriorityAdvisor::getPriority(const LiveInterval &LI) const {
   unsigned Prio;
   LiveRangeStage Stage = RA.getExtraInfo().getStage(LI);
 
-  if (Stage == RS_Split) {
+  // CSR complements are eligible for region splitting, but have not
+  // failed allocation. Keep their normal global queue priority.
+  if (Stage == RS_Split && !RA.getExtraInfo().isCSRComplement(Reg)) {
     // Unsplit ranges that couldn't be allocated immediately are deferred until
     // everything else has been allocated.
     Prio = Size;
@@ -1170,7 +1173,7 @@ void RAGreedy::splitAroundRegion(LiveRangeEdit &LREdit,
   unsigned OrigBlocks = SA->getNumLiveBlocks();
 
   // Sort out the new intervals created by splitting. We get four kinds:
-  // - Remainder intervals should not be split again.
+  // - Ordinary remainder intervals should not be split again.
   // - Candidate intervals can be assigned to Cand.PhysReg.
   // - Block-local splits are candidates for local splitting.
   // - DCE leftovers should go back on the queue.
@@ -1181,10 +1184,15 @@ void RAGreedy::splitAroundRegion(LiveRangeEdit &LREdit,
     if (ExtraInfo->getOrInitStage(Reg.reg()) != RS_New)
       continue;
 
-    // Remainder interval. Don't try splitting again, spill if it doesn't
-    // allocate.
+    // CSR pre-splitting leaves the complement intact on the assumption
+    // that a free CSR will hold it. If it gets evicted, allow normal
+    // region splitting before spilling. RS_Split prevents another CSR
+    // pre-split. Ordinary region remainders keep their progress guard.
     if (IntvMap[I] == 0) {
-      ExtraInfo->setStage(Reg, RS_Spill);
+      if (SkipIsolateComplement)
+        ExtraInfo->setCSRComplement(Reg.reg());
+      else
+        ExtraInfo->setStage(Reg, RS_Spill);
       continue;
     }
 
@@ -1378,17 +1386,22 @@ MCRegister RAGreedy::doRegionSplit(const LiveInterval &VirtReg,
   return MCRegister();
 }
 
-bool RAGreedy::hasShrinkWrapFastPath() {
-  if (HasShrinkWrapFastPath.has_value())
-    return *HasShrinkWrapFastPath;
+BlockFrequency RAGreedy::getShrinkWrapFastPathFreq(MCRegister CSR) {
+  // Other uses of this CSR in the entry already force a save. Check the
+  // current assignments before using the cached, function-wide estimate.
+  const MachineBasicBlock *Entry = &MF->front();
+  if (Matrix->checkInterference(Indexes->getMBBStartIdx(Entry),
+                                Indexes->getMBBEndIdx(Entry), CSR))
+    return BlockFrequency(0);
+
+  if (ShrinkWrapFastPathFreq.has_value())
+    return *ShrinkWrapFastPathFreq;
 
   const TargetFrameLowering *TFI = MF->getSubtarget().getFrameLowering();
   const MachineFrameInfo &MFI = MF->getFrameInfo();
   if (MF->size() < 2 || !TFI->enableShrinkWrapping(*MF) ||
-      (!MFI.hasCalls() && MFI.getObjectIndexEnd() == 0)) {
-    HasShrinkWrapFastPath = false;
-    return false;
-  }
+      (!MFI.hasCalls() && MFI.getObjectIndexEnd() == 0))
+    return ShrinkWrapFastPathFreq.emplace(0);
 
   bool AllowSplitFP = TFI->supportsSplitFPPrologue(*MF);
   unsigned FrameSetupOpc = TII->getCallFrameSetupOpcode();
@@ -1424,30 +1437,36 @@ bool RAGreedy::hasShrinkWrapFastPath() {
     return false;
   };
 
-  const MachineBasicBlock *Entry = &MF->front();
-  if (IsBlockBlockedForFastPath(*Entry)) {
-    HasShrinkWrapFastPath = false;
-    return false;
-  }
+  if (IsBlockBlockedForFastPath(*Entry))
+    return ShrinkWrapFastPathFreq.emplace(0);
 
   SmallVector<const MachineBasicBlock *, 16> WL;
   SmallPtrSet<const MachineBasicBlock *, 16> Visited;
   WL.push_back(Entry);
   Visited.insert(Entry);
-  bool ReachesReturn = false;
+
+  // Returns may also be reached from slow paths. Cap the benefit by
+  // the traffic that can avoid the hottest mandatory frame operation.
+  // One invocation can cross several such blocks, so do not add their
+  // frequencies. Loop frequencies count iterations instead of calls.
+  BlockFrequency Returns, Blocked;
   while (!WL.empty()) {
     const MachineBasicBlock *Cur = WL.pop_back_val();
     if (Cur->isReturnBlock()) {
-      ReachesReturn = true;
-      break;
+      Returns += MBFI->getBlockFreq(Cur);
+      continue;
     }
     for (const MachineBasicBlock *Succ : Cur->successors()) {
-      if (Visited.insert(Succ).second && !IsBlockBlockedForFastPath(*Succ))
+      if (!Visited.insert(Succ).second)
+        continue;
+      if (!IsBlockBlockedForFastPath(*Succ))
         WL.push_back(Succ);
+      else if (!Loops->getLoopFor(Succ))
+        Blocked = std::max(Blocked, MBFI->getBlockFreq(Succ));
     }
   }
-  HasShrinkWrapFastPath = ReachesReturn;
-  return ReachesReturn;
+  return ShrinkWrapFastPathFreq.emplace(
+      std::min(Returns, MBFI->getEntryFreq() - Blocked));
 }
 
 bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
@@ -1465,7 +1484,8 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
   if (!TRI->isGeneralPurposeRegister(*MF, CSRPhysReg))
     return false;
 
-  if (!hasShrinkWrapFastPath())
+  BlockFrequency FastFreq = getShrinkWrapFastPathFreq(CSRPhysReg);
+  if (!FastFreq.getFrequency())
     return false;
 
   // Require enough caller-saved registers in the allocation order so splitting
@@ -1493,7 +1513,7 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
   unsigned EntryNum = MF->front().getNumber();
   bool LiveAtEntry = false;
   bool EntryLiveOut = false;
-  SmallVector<unsigned, 4> ReturnBlockNums;
+  SmallVector<const SplitAnalysis::BlockInfo *, 4> ReturnBlocks;
   for (const SplitAnalysis::BlockInfo &BI : UseBlocks) {
     unsigned Num = BI.MBB->getNumber();
     if (Num == EntryNum) {
@@ -1501,14 +1521,14 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
       EntryLiveOut = BI.LiveOut;
     }
     if (BI.MBB->isReturnBlock())
-      ReturnBlockNums.push_back(Num);
+      ReturnBlocks.push_back(&BI);
   }
   if (!LiveAtEntry && SA->getThroughBlocks().test(EntryNum)) {
     LiveAtEntry = true;
     EntryLiveOut = true;
   }
 
-  if (!LiveAtEntry && ReturnBlockNums.empty())
+  if (!LiveAtEntry && ReturnBlocks.empty())
     return false;
 
   Register Hint = MRI->getSimpleHint(VirtReg.reg());
@@ -1599,11 +1619,11 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
   unsigned NumCands = 0;
   unsigned BestCand = NoCand;
   BlockFrequency BestCost = BlockFrequency::max();
-  // Threshold: splitting is worthwhile when boundary copies are cheaper than
-  // saving/restoring CSRs on the fast path (~1.5x EntryFreq, or ~2.0x when
-  // also matching a caller-saved argument/return hint).
-  BlockFrequency BaseThreshold = EntryFreq + EntryFreq * BranchProbability(1, 2);
-  BlockFrequency HintThreshold = EntryFreq + EntryFreq;
+  // Only paths that can avoid a save/restore can pay for boundary
+  // copies. Credit an argument/return hint with the full pair.
+  auto CopyBudget = [](BlockFrequency Freq, bool MatchesHint) {
+    return Freq + (MatchesHint ? Freq : Freq * BranchProbability(1, 2));
+  };
 
   // If a caller-saved register is completely free for VirtReg (which can happen
   // when VirtReg picked a CSR solely due to a copy hint to a slow-path CSR),
@@ -1617,7 +1637,7 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
         BrokenCSRHintFreq > KeptCSRHintFreq
             ? BrokenCSRHintFreq - KeptCSRHintFreq
             : BlockFrequency(0);
-    if (CSRCopyFreq < BaseThreshold) {
+    if (CSRCopyFreq < CopyBudget(FastFreq, false)) {
       MCRegister FreeCallerSaved;
       if (PhysHint && !Matrix->checkInterference(VirtReg, PhysHint)) {
         FreeCallerSaved = PhysHint;
@@ -1735,17 +1755,11 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
           GoalBias.push_back(BC);
         }
       }
-      for (unsigned RetNum : ReturnBlockNums) {
+      for (const auto *BI : ReturnBlocks) {
+        unsigned RetNum = BI->MBB->getNumber();
         Cand.Intf.moveToBlock(RetNum);
-        bool RetClean = !Cand.Intf.hasInterference();
-        if (!RetClean) {
-          for (const SplitAnalysis::BlockInfo &BI : UseBlocks) {
-            if (BI.MBB->getNumber() == RetNum) {
-              RetClean = BI.LiveIn && Cand.Intf.first() >= BI.LastInstr;
-              break;
-            }
-          }
-        }
+        bool RetClean = !Cand.Intf.hasInterference() ||
+                        (BI->LiveIn && Cand.Intf.first() >= BI->LastInstr);
         if (RetClean) {
           SpillPlacement::BlockConstraint BC;
           BC.Number = RetNum;
@@ -1798,27 +1812,26 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
     bool Grew = growRegion(Cand);
     SpillPlacer->finish();
 
-    // Require that splitting actually removes the CSR from Entry (if live
-    // there) or from a Return block.
-    bool CoversGoal = false;
-    if (Grew && Cand.LiveBundles.any()) {
-      if (LiveAtEntry) {
-        if (EntryLiveOut && Cand.LiveBundles[Bundles->getBundle(EntryNum, true)])
-          CoversGoal = true;
-      } else {
-        for (unsigned RetNum : ReturnBlockNums) {
-          if (Cand.LiveBundles[Bundles->getBundle(RetNum, false)]) {
-            CoversGoal = true;
-            break;
-          }
-        }
+    // A return-only candidate can only profit on the exits it covers.
+    // Keep the entry budget for the compact prefix fallback below.
+    BlockFrequency BudgetFreq = FastFreq;
+    bool ValidCand = Grew && Cand.LiveBundles.any();
+    if (ValidCand && LiveAtEntry) {
+      ValidCand =
+          EntryLiveOut && Cand.LiveBundles[Bundles->getBundle(EntryNum, true)];
+    } else if (ValidCand) {
+      BlockFrequency Covered;
+      for (const auto *BI : ReturnBlocks) {
+        unsigned RetNum = BI->MBB->getNumber();
+        if (Cand.LiveBundles[Bundles->getBundle(RetNum, false)])
+          Covered += MBFI->getBlockFreq(BI->MBB);
       }
+      BudgetFreq = std::min(Covered, FastFreq);
+      ValidCand = BudgetFreq.getFrequency() != 0;
     }
-    BlockFrequency Threshold =
-        (CandReg == PhysHint) ? HintThreshold : BaseThreshold;
-    bool ValidCand = CoversGoal;
-    BlockFrequency Cost = ValidCand ? CalcComplementCSRCost(Cand)
-                                    : BlockFrequency::max();
+    BlockFrequency Threshold = CopyBudget(BudgetFreq, CandReg == PhysHint);
+    BlockFrequency Cost =
+        ValidCand ? CalcComplementCSRCost(Cand) : BlockFrequency::max();
 
     // If SpillPlacer failed to cover Entry or included scattered slow-path
     // regions that pushed Cost >= Threshold, try a compact fast-path prefix
@@ -1938,7 +1951,10 @@ bool RAGreedy::trySplitCSRForShrinkWrap(const LiveInterval &VirtReg,
     LLVM_DEBUG(dbgs() << "  CSR-split cand " << printReg(CandReg, TRI)
                       << " cost=" << printBlockFreq(*MBFI, Cost)
                       << " thresh=" << printBlockFreq(*MBFI, Threshold) << '\n');
-    if (Cost >= Threshold)
+    // The hint credit can make a scattered region look profitable even
+    // when it introduces a copy per invocation. Require the selected
+    // region to beat that cost, including after the prefix fallback.
+    if (Cost >= Threshold || Cost >= EntryFreq)
       continue;
 
     // Slightly prefer matching hint register on ties / very close costs.
@@ -3164,7 +3180,7 @@ void RAGreedy::tryHintRecoloring(const LiveInterval &VirtReg) {
         TRI->isGeneralPurposeRegister(*MF, PhysReg) &&
         !RegClassInfo.getLastCalleeSavedAlias(CurrPhys) &&
         RegClassInfo.getLastCalleeSavedAlias(PhysReg) &&
-        hasShrinkWrapFastPath()) {
+        getShrinkWrapFastPathFreq(PhysReg).getFrequency()) {
       bool TouchesEntryOrRet = false;
       for (const MachineOperand &MO : MRI->reg_nodbg_operands(Reg)) {
         const MachineBasicBlock *MBB = MO.getParent()->getParent();
@@ -3607,7 +3623,7 @@ bool RAGreedy::run(MachineFunction &mf) {
   IntfCache.init(MF, Matrix->getLiveUnions(), Indexes, LIS, TRI);
   GlobalCand.resize(32);  // This will grow as needed.
   SetOfBrokenHints.clear();
-  HasShrinkWrapFastPath.reset();
+  ShrinkWrapFastPathFreq.reset();
 
   allocatePhysRegs();
   tryHintsRecoloring();

@@ -221,3 +221,262 @@ done:
   store i64 %n2, ptr %s2, align 8
   ret void
 }
+
+; Release atomic store blocks sinking a load from an escaped/captured pointer
+; even when pointers are noalias.
+define void @no_sink_across_release_store(ptr noalias %slot, ptr noalias %other, i64 %new) gc "rog" {
+; CHECK-LABEL: define void @no_sink_across_release_store(
+; CHECK-LABEL: entry:
+; CHECK:       %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  store atomic i64 42, ptr %other release, align 8
+entry:
+  %old = load i64, ptr %slot, align 8
+  store atomic i64 42, ptr %other release, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Volatile store acts as a barrier even when pointers are noalias.
+define void @no_sink_across_volatile_store(ptr noalias %slot, ptr noalias %other, i64 %new) gc "rog" {
+; CHECK-LABEL: define void @no_sink_across_volatile_store(
+; CHECK-LABEL: entry:
+; CHECK:       %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  store volatile i64 42, ptr %other, align 8
+entry:
+  %old = load i64, ptr %slot, align 8
+  store volatile i64 42, ptr %other, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Masked switch condition: `(sw & 1) != 0`.
+define void @sink_and_one_cond(ptr %slot, i64 %new) gc "rog" {
+; CHECK-LABEL: define void @sink_and_one_cond(
+; CHECK-LABEL: entry:
+; CHECK-NOT:   load i64, ptr %slot
+; CHECK:       %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+; CHECK:       %mask = and i8 %sw, 1
+; CHECK:       %cond = icmp ne i8 %mask, 0
+; CHECK:       br i1 %cond, label %wb.slow, label %wb.done
+; CHECK-LABEL: wb.slow:
+; CHECK-NEXT:  %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  call rogcc void @pre_write_2(i64 %old, i64 %new)
+entry:
+  %old = load i64, ptr %slot, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %mask = and i8 %sw, 1
+  %cond = icmp ne i8 %mask, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Full single-use gep -> load -> freeze -> ptrtoint chain sinks together in
+; def-before-use order.
+define void @sink_gep_load_freeze_ptrtoint(ptr %base, i64 %new) gc "rog" {
+; CHECK-LABEL: define void @sink_gep_load_freeze_ptrtoint(
+; CHECK-LABEL: entry:
+; CHECK-NOT:   getelementptr
+; CHECK-NOT:   load ptr, ptr
+; CHECK-NOT:   freeze
+; CHECK-NOT:   ptrtoint
+; CHECK:       %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+; CHECK:       br i1 %cond, label %wb.slow, label %wb.done
+; CHECK-LABEL: wb.slow:
+; CHECK-NEXT:  %slot = getelementptr i8, ptr %base, i64 16
+; CHECK-NEXT:  %old = load ptr, ptr %slot, align 8
+; CHECK-NEXT:  %old.fr = freeze ptr %old
+; CHECK-NEXT:  %old.int = ptrtoint ptr %old.fr to i64
+; CHECK-NEXT:  call rogcc void @pre_write_2(i64 %old.int, i64 %new)
+entry:
+  %slot = getelementptr i8, ptr %base, i64 16
+  %old = load ptr, ptr %slot, align 8
+  %old.fr = freeze ptr %old
+  %old.int = ptrtoint ptr %old.fr to i64
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old.int, i64 %new)
+  br label %wb.done
+
+wb.done:
+  ret void
+}
+
+; Shared gep used by the hot-path store stays in entry while load/freeze/cast
+; sink into wb.slow.
+define void @sink_keep_shared_gep(ptr %base, i64 %new) gc "rog" {
+; CHECK-LABEL: define void @sink_keep_shared_gep(
+; CHECK-LABEL: entry:
+; CHECK:       %slot = getelementptr i8, ptr %base, i64 16
+; CHECK-NOT:   load ptr, ptr %slot
+; CHECK-NOT:   freeze
+; CHECK-NOT:   ptrtoint
+; CHECK:       %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+; CHECK:       br i1 %cond, label %wb.slow, label %wb.done
+; CHECK-LABEL: wb.slow:
+; CHECK-NEXT:  %old = load ptr, ptr %slot, align 8
+; CHECK-NEXT:  %old.fr = freeze ptr %old
+; CHECK-NEXT:  %old.int = ptrtoint ptr %old.fr to i64
+; CHECK-NEXT:  call rogcc void @pre_write_2(i64 %old.int, i64 %new)
+entry:
+  %slot = getelementptr i8, ptr %base, i64 16
+  %old = load ptr, ptr %slot, align 8
+  %old.fr = freeze ptr %old
+  %old.int = ptrtoint ptr %old.fr to i64
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old.int, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Load referenced by a PHINode in ColdBB must not be sunk (would violate SSA
+; dominance of PHI operand).
+define void @no_sink_used_by_cold_phi(ptr %slot, i64 %new) gc "rog" {
+; CHECK-LABEL: define void @no_sink_used_by_cold_phi(
+; CHECK-LABEL: entry:
+; CHECK:       %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+entry:
+  %old = load i64, ptr %slot, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  %p = phi i64 [ %old, %entry ]
+  call rogcc void @pre_write_2(i64 %p, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Under null_pointer_is_valid, sinking is allowed when there are no intervening
+; writes and HotBB immediately accesses the same pointer.
+define void @sink_null_ptr_valid_hot_store(ptr %slot, i64 %new) null_pointer_is_valid gc "rog" {
+; CHECK-LABEL: define void @sink_null_ptr_valid_hot_store(
+; CHECK-LABEL: entry:
+; CHECK-NOT:   load i64, ptr %slot
+; CHECK:       %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+; CHECK-LABEL: wb.slow:
+; CHECK-NEXT:  %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  call rogcc void @pre_write_2(i64 %old, i64 %new)
+entry:
+  %old = load i64, ptr %slot, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Under null_pointer_is_valid, do not sink an unverified pointer across an
+; intervening store (would expose the store before a nil-deref panic).
+define void @no_sink_null_ptr_valid_across_store(ptr noalias %slot, ptr noalias %other, i64 %new) null_pointer_is_valid gc "rog" {
+; CHECK-LABEL: define void @no_sink_null_ptr_valid_across_store(
+; CHECK-LABEL: entry:
+; CHECK:       %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  store i64 42, ptr %other, align 8
+entry:
+  %old = load i64, ptr %slot, align 8
+  store i64 42, ptr %other, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Under null_pointer_is_valid, a proven dereferenceable pointer cannot trap and
+; may still sink across a non-aliasing store.
+define void @sink_null_ptr_valid_deref_across_store(ptr noalias dereferenceable(8) %slot, ptr noalias %other, i64 %new) null_pointer_is_valid gc "rog" {
+; CHECK-LABEL: define void @sink_null_ptr_valid_deref_across_store(
+; CHECK-LABEL: entry:
+; CHECK-NOT:   load i64, ptr %slot
+; CHECK:       store i64 42, ptr %other, align 8
+; CHECK-LABEL: wb.slow:
+; CHECK-NEXT:  %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  call rogcc void @pre_write_2(i64 %old, i64 %new)
+entry:
+  %old = load i64, ptr %slot, align 8
+  store i64 42, ptr %other, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old, i64 %new)
+  br label %wb.done
+
+wb.done:
+  store i64 %new, ptr %slot, align 8
+  ret void
+}
+
+; Under null_pointer_is_valid, do not sink an unverified pointer when HotBB
+; does not access it (would make nil-deref panic depend on GC marking state).
+define void @no_sink_null_ptr_valid_no_hot_access(ptr %slot, i64 %new) null_pointer_is_valid gc "rog" {
+; CHECK-LABEL: define void @no_sink_null_ptr_valid_no_hot_access(
+; CHECK-LABEL: entry:
+; CHECK:       %old = load i64, ptr %slot, align 8
+; CHECK-NEXT:  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+entry:
+  %old = load i64, ptr %slot, align 8
+  %sw = load atomic i8, ptr @ROG_GCWB_SWITCH seq_cst, align 1
+  %cond = icmp ne i8 %sw, 0
+  br i1 %cond, label %wb.slow, label %wb.done
+
+wb.slow:
+  call rogcc void @pre_write_2(i64 %old, i64 %new)
+  br label %wb.done
+
+wb.done:
+  ret void
+}

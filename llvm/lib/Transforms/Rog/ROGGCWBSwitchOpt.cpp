@@ -14,7 +14,9 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/MemoryLocation.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -326,11 +328,11 @@ static bool optimizeFunction(Function &F, const Value *SwitchObject) {
   return true;
 }
 
-static BasicBlock *getColdGCWBSwitchTarget(BasicBlock &BB,
-                                           const Value *SwitchObject) {
+static std::pair<BasicBlock *, BasicBlock *>
+getColdGCWBSwitchTarget(BasicBlock &BB, const Value *SwitchObject) {
   auto *BI = dyn_cast<BranchInst>(BB.getTerminator());
   if (!BI || !BI->isConditional())
-    return nullptr;
+    return {nullptr, nullptr};
 
   Value *Cond = BI->getCondition();
   bool ColdOnTrue = true;
@@ -339,7 +341,7 @@ static BasicBlock *getColdGCWBSwitchTarget(BasicBlock &BB,
   if (auto *ICmp = dyn_cast<ICmpInst>(Cond)) {
     auto *C = dyn_cast<ConstantInt>(ICmp->getOperand(1));
     if (!C || !C->isZero())
-      return nullptr;
+      return {nullptr, nullptr};
     if (ICmp->getPredicate() == ICmpInst::ICMP_NE) {
       ColdOnTrue = true;
       Tested = ICmp->getOperand(0);
@@ -347,15 +349,15 @@ static BasicBlock *getColdGCWBSwitchTarget(BasicBlock &BB,
       ColdOnTrue = false;
       Tested = ICmp->getOperand(0);
     } else {
-      return nullptr;
+      return {nullptr, nullptr};
     }
   } else if (auto *Trunc = dyn_cast<TruncInst>(Cond)) {
     if (!Trunc->getType()->isIntegerTy(1))
-      return nullptr;
+      return {nullptr, nullptr};
     ColdOnTrue = true;
     Tested = Trunc->getOperand(0);
   } else {
-    return nullptr;
+    return {nullptr, nullptr};
   }
 
   if (auto *And = dyn_cast<BinaryOperator>(Tested)) {
@@ -368,13 +370,14 @@ static BasicBlock *getColdGCWBSwitchTarget(BasicBlock &BB,
 
   auto *SwLoad = dyn_cast<LoadInst>(Tested);
   if (!SwLoad || !isROGGCWBSwitchLoad(SwLoad, SwitchObject))
-    return nullptr;
+    return {nullptr, nullptr};
 
   BasicBlock *ColdBB = BI->getSuccessor(ColdOnTrue ? 0 : 1);
-  if (ColdBB == &BB || ColdBB->isEHPad() ||
+  BasicBlock *HotBB = BI->getSuccessor(ColdOnTrue ? 1 : 0);
+  if (ColdBB == HotBB || ColdBB == &BB || ColdBB->isEHPad() ||
       ColdBB->getSinglePredecessor() != &BB)
-    return nullptr;
-  return ColdBB;
+    return {nullptr, nullptr};
+  return {ColdBB, HotBB};
 }
 
 static bool allUsersInColdBlock(const Instruction &I,
@@ -389,6 +392,48 @@ static bool allUsersInColdBlock(const Instruction &I,
   return true;
 }
 
+/// Return true if `HotBB` unconditionally reads or writes at least as many
+/// bytes at `LI`'s exact pointer before any other memory access, side effect,
+/// potentially-trapping instruction, or terminator. Used to preserve hardware
+/// nil-deref SIGSEGV semantics under `null_pointer_is_valid`.
+static bool hotBlockAccessesSameAddress(const BasicBlock *HotBB,
+                                        const LoadInst *LI,
+                                        const DataLayout &DL) {
+  const Value *LoadPtr = LI->getPointerOperand()->stripPointerCasts();
+  TypeSize LoadSize = DL.getTypeStoreSize(LI->getType());
+  if (LoadSize.isScalable())
+    return false;
+
+  constexpr unsigned MaxSteps = 16;
+  unsigned Steps = 0;
+  for (const Instruction &I : *HotBB) {
+    if (isa<PHINode>(I) || isa<DbgInfoIntrinsic>(I) || isa<PseudoProbeInst>(I))
+      continue;
+    if (++Steps > MaxSteps)
+      return false;
+
+    if (const auto *SI = dyn_cast<StoreInst>(&I)) {
+      TypeSize StoreSize = DL.getTypeStoreSize(SI->getValueOperand()->getType());
+      return !StoreSize.isScalable() &&
+             StoreSize.getFixedValue() >= LoadSize.getFixedValue() &&
+             SI->getPointerOperand()->stripPointerCasts() == LoadPtr;
+    }
+
+    if (const auto *HLI = dyn_cast<LoadInst>(&I)) {
+      TypeSize HLoadSize = DL.getTypeStoreSize(HLI->getType());
+      return !HLoadSize.isScalable() &&
+             HLoadSize.getFixedValue() >= LoadSize.getFixedValue() &&
+             HLI->getPointerOperand()->stripPointerCasts() == LoadPtr;
+    }
+
+    if (I.mayReadOrWriteMemory() || I.mayThrow() || I.isTerminator() ||
+        !isSafeToSpeculativelyExecute(&I))
+      return false;
+  }
+
+  return false;
+}
+
 /// Sink write-barrier operand loads (and their single-block freeze/cast/gep
 /// chains) across `ROG_GCWB_SWITCH` checks into the cold barrier block.
 ///
@@ -398,18 +443,28 @@ static bool allUsersInColdBlock(const Instruction &I,
 /// the slot inside the `ROG_GCWB_SWITCH != 0` branch (before the subsequent
 /// store) is sound and eliminates an unconditional L1 load on every pointer
 /// store while GC marking is inactive.
+///
+/// Under `null_pointer_is_valid` (Go functions using hardware SIGSEGV for
+/// nil-deref panics), a load whose pointer is not proven dereferenceable is
+/// only sunk if there are no intervening memory writes or trapping instructions
+/// and `HotBB` unconditionally accesses the same address before any side
+/// effect, preserving exact panic/defer-recover semantics.
 static bool sinkColdWriteBarrierLoads(Function &F, const Value *SwitchObject,
-                                      AAResults &AA) {
+                                      FunctionAnalysisManager &AM) {
   constexpr unsigned MaxClobbers = 32;
+  const DataLayout &DL = F.getDataLayout();
+  const bool NullPtrIsValid = F.nullPointerIsDefined();
+  AAResults *AA = nullptr;
   bool Changed = false;
 
   for (BasicBlock &BB : F) {
-    BasicBlock *ColdBB = getColdGCWBSwitchTarget(BB, SwitchObject);
+    auto [ColdBB, HotBB] = getColdGCWBSwitchTarget(BB, SwitchObject);
     if (!ColdBB)
       continue;
 
     SmallVector<const Instruction *, 8> Clobbers;
     bool SawBarrier = false;
+    bool SawTrappingNonMemInst = false;
     Instruction *Term = BB.getTerminator();
 
     for (auto It = Term->getIterator(); It != BB.begin();) {
@@ -425,17 +480,25 @@ static bool sinkColdWriteBarrierLoads(Function &F, const Value *SwitchObject,
 
         if (!LI->isVolatile() && !LI->isAtomic() &&
             allUsersInColdBlock(I, ColdBB)) {
-          bool Clobbered = SawBarrier;
-          if (!Clobbered) {
+          bool CanSink = !SawBarrier;
+          if (CanSink && NullPtrIsValid &&
+              !isDereferenceablePointer(LI->getPointerOperand(), LI->getType(),
+                                        DL, LI)) {
+            CanSink = Clobbers.empty() && !SawTrappingNonMemInst &&
+                      hotBlockAccessesSameAddress(HotBB, LI, DL);
+          }
+          if (CanSink && !Clobbers.empty()) {
+            if (!AA)
+              AA = &AM.getResult<AAManager>(F);
             MemoryLocation Loc = MemoryLocation::get(LI);
             for (const Instruction *C : Clobbers) {
-              if (isModSet(AA.getModRefInfo(C, Loc))) {
-                Clobbered = true;
+              if (isModSet(AA->getModRefInfo(C, Loc))) {
+                CanSink = false;
                 break;
               }
             }
           }
-          if (!Clobbered) {
+          if (CanSink) {
             auto NextIt = std::next(It);
             I.moveBefore(ColdBB->getFirstInsertionPt());
             It = NextIt;
@@ -460,14 +523,16 @@ static bool sinkColdWriteBarrierLoads(Function &F, const Value *SwitchObject,
         continue;
       }
 
-      if (isa<CallBase>(I) || I.isFenceLike() || isa<AtomicRMWInst>(I) ||
-          isa<AtomicCmpXchgInst>(I)) {
+      if (isa<CallBase>(I) || I.isFenceLike() || I.isVolatile() ||
+          I.isAtomic()) {
         SawBarrier = true;
       } else if (I.mayWriteToMemory()) {
         if (Clobbers.size() >= MaxClobbers)
           SawBarrier = true;
         else
           Clobbers.push_back(&I);
+      } else if (!isSafeToSpeculativelyExecute(&I)) {
+        SawTrappingNonMemInst = true;
       }
     }
   }
@@ -487,8 +552,7 @@ PreservedAnalyses ROGGCWBSwitchOptPass::run(Function &F,
     return PreservedAnalyses::all();
 
   bool Changed = optimizeFunction(F, SwitchObject);
-  AAResults &AA = AM.getResult<AAManager>(F);
-  Changed |= sinkColdWriteBarrierLoads(F, SwitchObject, AA);
+  Changed |= sinkColdWriteBarrierLoads(F, SwitchObject, AM);
 
   if (!Changed)
     return PreservedAnalyses::all();

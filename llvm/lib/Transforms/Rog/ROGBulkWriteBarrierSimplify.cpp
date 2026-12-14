@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "ROGWriteBarrierUtils.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/MemorySSAUpdater.h"
 
 using namespace llvm;
@@ -15,9 +14,8 @@ using namespace llvm;
 namespace llvm {
 namespace rog {
 
-static bool simplifyBulkWriteBarrierCall(CallInst *CI, MemorySSA &MSSA,
-                                         BatchAAResults &AA,
-                                         MemorySSAUpdater &MSSAU) {
+bool simplifyBulkWriteBarrierCall(CallInst *CI, MemorySSA &MSSA,
+                                  BatchAAResults &AA, MemorySSAUpdater &MSSAU) {
   assert(isBulkWriteBarrierCall(CI) && "expected rog_bulk_write_barrier call");
 
   Value *Dest = CI->getArgOperand(0);
@@ -52,26 +50,6 @@ static bool simplifyBulkWriteBarrierCall(CallInst *CI, MemorySSA &MSSA,
 
   CI->eraseFromParent();
   return true;
-}
-
-bool simplifyBulkWriteBarrierCalls(Function &F, MemorySSA &MSSA,
-                                   BatchAAResults &AA) {
-  SmallVector<CallInst *, 8> BulkWorklist;
-
-  for (auto &BB : F) {
-    for (auto &I : BB) {
-      auto *CI = dyn_cast<CallInst>(&I);
-      if (CI && isBulkWriteBarrierCall(CI))
-        BulkWorklist.push_back(CI);
-    }
-  }
-
-  MemorySSAUpdater MSSAU(&MSSA);
-
-  bool MadeChanges = false;
-  for (CallInst *CI : BulkWorklist)
-    MadeChanges |= simplifyBulkWriteBarrierCall(CI, MSSA, AA, MSSAU);
-  return MadeChanges;
 }
 
 } // namespace rog

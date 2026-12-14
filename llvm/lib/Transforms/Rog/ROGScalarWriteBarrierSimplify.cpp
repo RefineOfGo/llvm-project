@@ -7,7 +7,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "ROGWriteBarrierUtils.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/MemorySSAUpdater.h"
 #include "llvm/IR/DataLayout.h"
 
@@ -37,9 +36,8 @@ struct UnmaterializeWriteBarrier2 {
 
 } // namespace
 
-static bool simplifyWriteBarrier2Call(CallInst *CI, MemorySSA &MSSA,
-                                      BatchAAResults &AA,
-                                      MemorySSAUpdater &MSSAU) {
+bool simplifyWriteBarrier2Call(CallInst *CI, MemorySSA &MSSA,
+                               BatchAAResults &AA, MemorySSAUpdater &MSSAU) {
   assert(isWriteBarrier2Call(CI) && "expected rog_write_barrier_2 call");
 
   const DataLayout &DL = CI->getModule()->getDataLayout();
@@ -84,26 +82,6 @@ static bool simplifyWriteBarrier2Call(CallInst *CI, MemorySSA &MSSA,
 
   CI->eraseFromParent();
   return true;
-}
-
-bool simplifyWriteBarrier2Calls(Function &F, MemorySSA &MSSA,
-                                BatchAAResults &AA) {
-  SmallVector<CallInst *, 8> WB2Worklist;
-
-  for (auto &BB : F) {
-    for (auto &I : BB) {
-      auto *CI = dyn_cast<CallInst>(&I);
-      if (CI && isWriteBarrier2Call(CI))
-        WB2Worklist.push_back(CI);
-    }
-  }
-
-  MemorySSAUpdater MSSAU(&MSSA);
-
-  bool MadeChanges = false;
-  for (CallInst *CI : WB2Worklist)
-    MadeChanges |= simplifyWriteBarrier2Call(CI, MSSA, AA, MSSAU);
-  return MadeChanges;
 }
 
 } // namespace rog

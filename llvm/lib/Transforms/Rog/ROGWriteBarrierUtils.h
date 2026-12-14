@@ -30,6 +30,8 @@
 #include <cassert>
 
 namespace llvm {
+class MemorySSAUpdater;
+
 namespace rog {
 
 inline FunctionCallee getOrInsertROGWriteBarrier1(Module *M, Type *ArgTy) {
@@ -150,10 +152,10 @@ inline bool isBulkWriteBarrierCall(const CallInst *CI) {
 
 bool decomposeBulkWriteBarriers(Function &F);
 bool removeFreezesFromArgumentLoads(Function &F);
-bool simplifyBulkWriteBarrierCalls(Function &F, MemorySSA &MSSA,
-                                   BatchAAResults &AA);
-bool simplifyWriteBarrier2Calls(Function &F, MemorySSA &MSSA,
-                                BatchAAResults &AA);
+bool simplifyWriteBarrier2Call(CallInst *CI, MemorySSA &MSSA,
+                               BatchAAResults &AA, MemorySSAUpdater &MSSAU);
+bool simplifyBulkWriteBarrierCall(CallInst *CI, MemorySSA &MSSA,
+                                  BatchAAResults &AA, MemorySSAUpdater &MSSAU);
 
 } // namespace rog
 } // namespace llvm

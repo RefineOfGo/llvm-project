@@ -11,7 +11,9 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/MemorySSA.h"
+#include "llvm/Analysis/MemorySSAUpdater.h"
 #include "llvm/IR/Function.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/ROGGC.h"
 #include "llvm/Transforms/InstCombine/InstCombine.h"
@@ -56,13 +58,27 @@ PreservedAnalyses ROGGCWriteBarrierOptPass::run(Module &M,
     if (!shouldOptimizeROGFunction(F))
       continue;
 
-    auto &MSSAResult = FAM.getResult<MemorySSAAnalysis>(F);
-    MemorySSA &MSSA = MSSAResult.getMSSA();
-    AAResults &AA = FAM.getResult<AAManager>(F);
-    BatchAAResults BAA(AA);
+    // Collect after decomposition and InstCombine, which can change the calls.
+    SmallVector<CallInst *, 8> ScalarCalls, BulkCalls;
+    for (Instruction &I : instructions(F)) {
+      auto *CI = dyn_cast<CallInst>(&I);
+      if (!CI)
+        continue;
+      if (rog::isWriteBarrier2Call(CI))
+        ScalarCalls.push_back(CI);
+      else if (rog::isBulkWriteBarrierCall(CI))
+        BulkCalls.push_back(CI);
+    }
+    if (ScalarCalls.empty() && BulkCalls.empty())
+      continue;
 
-    MadeChanges |= rog::simplifyWriteBarrier2Calls(F, MSSA, BAA);
-    MadeChanges |= rog::simplifyBulkWriteBarrierCalls(F, MSSA, BAA);
+    MemorySSA &MSSA = FAM.getResult<MemorySSAAnalysis>(F).getMSSA();
+    BatchAAResults BAA(FAM.getResult<AAManager>(F));
+    MemorySSAUpdater MSSAU(&MSSA);
+    for (CallInst *CI : ScalarCalls)
+      MadeChanges |= rog::simplifyWriteBarrier2Call(CI, MSSA, BAA, MSSAU);
+    for (CallInst *CI : BulkCalls)
+      MadeChanges |= rog::simplifyBulkWriteBarrierCall(CI, MSSA, BAA, MSSAU);
   }
 
   return MadeChanges ? PreservedAnalyses::none() : PreservedAnalyses::all();

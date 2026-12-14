@@ -51,10 +51,10 @@ const char *llvm::getROGMemOp(const X86Subtarget &ST, CallingConv::ID CC,
              !GV->hasExternalLinkage()))
     return nullptr;
   return StringSwitch<const char *>(GV ? GV->getName() : ExternalName)
-      .Case("memcpy", "rog_memcpy")
-      .Case("memmove", "rog_memmove")
-      .Case("memcmp", "rog_memcmp")
-      .Case("bcmp", "rog_bcmp")
+      .Case("memcpy", "rog_memcpy_slot")
+      .Case("memmove", "rog_memmove_slot")
+      .Case("memcmp", "rog_memcmp_slot")
+      .Case("bcmp", "rog_bcmp_slot")
       .Default(nullptr);
 }
 
@@ -2137,13 +2137,25 @@ X86TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
       Name = getROGMemOp(Subtarget, CallConv, nullptr, ES->getSymbol());
     }
     if (Name) {
-      // RtLibUseGOT is for external libcalls. ROG links these entry points
-      // into the executable, so use a direct branch when in range. PLT32 also
-      // allows a plugin to resolve its runtime calls through the host.
+      // Use a writable runtime slot in place of libc's GOT entry. The slot
+      // always holds a valid target, including before runtime initialization.
       EVT VT = Callee.getValueType();
-      Callee = DAG.getTarget().getCodeModel() == CodeModel::Large
-                   ? DAG.getExternalSymbol(Name, VT)
-                   : DAG.getTargetExternalSymbol(Name, VT, X86II::MO_PLT);
+      SDValue Slot;
+      if (DAG.getTarget().getCodeModel() == CodeModel::Large) {
+        // Slots are local to the executable. Address them relative to the
+        // GOT base in PIC code to avoid another pointer load through the GOT.
+        unsigned char Flags = Subtarget.classifyLocalReference(nullptr);
+        Slot = DAG.getNode(X86ISD::Wrapper, dl, VT,
+                           DAG.getTargetExternalSymbol(Name, VT, Flags));
+        if (Flags == X86II::MO_GOTOFF)
+          Slot = DAG.getNode(ISD::ADD, dl, VT,
+                             DAG.getNode(X86ISD::GlobalBaseReg, dl, VT), Slot);
+      } else {
+        Slot = DAG.getNode(X86ISD::WrapperRIP, dl, VT,
+                           DAG.getTargetExternalSymbol(Name, VT));
+      }
+      Callee = DAG.getLoad(VT, dl, DAG.getEntryNode(), Slot,
+                           MachinePointerInfo(), Align(8));
     }
   }
   bool Is64Bit        = Subtarget.is64Bit();

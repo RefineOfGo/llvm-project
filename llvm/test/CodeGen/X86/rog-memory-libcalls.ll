@@ -1,6 +1,7 @@
-; RUN: llc -rog-memops -O3 < %s | FileCheck %s --check-prefixes=CHECK,DIRECT
-; RUN: llc -rog-memops -code-model=large < %s | FileCheck %s
-; RUN: llc -rog-memops -global-isel -global-isel-abort=1 < %s | FileCheck %s
+; RUN: llc -rog-memops -O3 < %s | FileCheck %s --check-prefixes=CHECK,SLOT,OPT
+; RUN: llc -rog-memops -code-model=large < %s | FileCheck %s --check-prefixes=CHECK,LARGE
+; RUN: llc -rog-memops -code-model=large -relocation-model=pic < %s | FileCheck %s --check-prefixes=CHECK,LARGE,PIC
+; RUN: llc -rog-memops -global-isel -global-isel-abort=1 < %s | FileCheck %s --check-prefixes=CHECK,SLOT
 ; RUN: llc < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -rog-memops -mtriple=x86_64-unknown-freebsd < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -rog-memops -mtriple=i386-unknown-linux-gnu < %s | FileCheck %s --check-prefix=OFF
@@ -17,8 +18,10 @@ declare i32 @bcmp(ptr, ptr, i64)
 
 define void @copy(ptr %d, ptr %s, i64 %n) "go-func" {
 ; CHECK-LABEL: copy:
-; CHECK: rog_memcpy
-; DIRECT-SAME: @PLT
+; SLOT: {{callq|jmpq}} *rog_memcpy_slot(%rip)
+; LARGE: rog_memcpy_slot
+; PIC-SAME: @GOTOFF
+; PIC-NEXT: jmpq *
 ; OFF-LABEL: copy:
 ; OFF-NOT: rog_
 ; OFF: memcpy
@@ -28,15 +31,16 @@ define void @copy(ptr %d, ptr %s, i64 %n) "go-func" {
 
 define void @move(ptr %d, ptr %s, i64 %n) {
 ; CHECK-LABEL: move:
-; CHECK: rog_memmove
+; SLOT: {{callq|jmpq}} *rog_memmove_slot(%rip)
+; LARGE: rog_memmove_slot
   tail call void @llvm.memmove.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)
   ret void
 }
 
 define i32 @compare(ptr %a, ptr %b, i64 %n) {
 ; CHECK-LABEL: compare:
-; CHECK: rog_memcmp
-; DIRECT-SAME: @PLT
+; SLOT: {{callq|jmpq}} *rog_memcmp_slot(%rip)
+; LARGE: rog_memcmp_slot
 ; OFF-LABEL: compare:
 ; OFF-NOT: rog_
 ; OFF: memcmp
@@ -46,14 +50,15 @@ define i32 @compare(ptr %a, ptr %b, i64 %n) {
 
 define i32 @equal(ptr %a, ptr %b, i64 %n) {
 ; CHECK-LABEL: equal:
-; CHECK: rog_bcmp
+; SLOT: {{callq|jmpq}} *rog_bcmp_slot(%rip)
+; LARGE: rog_bcmp_slot
   %r = call i32 @bcmp(ptr %a, ptr %b, i64 %n)
   ret i32 %r
 }
 
 define void @small_copy(ptr %d, ptr %s) {
-; DIRECT-LABEL: small_copy:
-; DIRECT-NOT: memcpy
+; OPT-LABEL: small_copy:
+; OPT-NOT: memcpy
 ; DIRECT: retq
   call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 8, i1 false)
   ret void

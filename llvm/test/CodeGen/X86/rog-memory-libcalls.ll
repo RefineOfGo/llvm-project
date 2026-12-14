@@ -1,6 +1,6 @@
 ; RUN: llc -rog-memops -O3 < %s | FileCheck %s --check-prefixes=CHECK,SLOT,OPT
 ; RUN: llc -rog-memops -code-model=large < %s | FileCheck %s --check-prefixes=CHECK,LARGE
-; RUN: llc -rog-memops -code-model=large -relocation-model=pic < %s | FileCheck %s --check-prefixes=CHECK,LARGE,PIC
+; RUN: llc -rog-memops -O3 -code-model=large -relocation-model=pic < %s | FileCheck %s --check-prefixes=CHECK,LARGE,PIC
 ; RUN: llc -rog-memops -global-isel -global-isel-abort=1 < %s | FileCheck %s --check-prefixes=CHECK,SLOT
 ; RUN: llc < %s | FileCheck %s --check-prefix=OFF
 ; RUN: llc -rog-memops -mtriple=x86_64-unknown-freebsd < %s | FileCheck %s --check-prefix=OFF
@@ -71,6 +71,30 @@ define i32 @indirect(ptr %a, ptr %b, i64 %n) {
   %fn = load ptr, ptr @fallback
   %r = tail call i32 %fn(ptr %a, ptr %b, i64 %n)
   ret i32 %r
+}
+
+; A call may reuse the same implementation for the whole loop.
+define void @copy_loop(ptr %d, ptr %s, i64 %n) {
+; OPT-LABEL: copy_loop:
+; OPT: movq rog_memcpy_slot(%rip), [[FN:%r[a-z0-9]+]]
+; OPT: .LBB{{[0-9]+}}_{{[0-9]+}}:
+; OPT: callq *[[FN]]
+; PIC-LABEL: copy_loop:
+; PIC: movabsq $rog_memcpy_slot@GOTOFF, [[SLOT_OFFSET:%r[a-z0-9]+]]
+; PIC: movq ({{%r[a-z0-9]+}},[[SLOT_OFFSET]]), [[FN:%r[a-z0-9]+]]
+; PIC: .LBB{{[0-9]+}}_{{[0-9]+}}:
+; PIC: callq *[[FN]]
+entry:
+  br label %body
+body:
+  %i = phi i64 [0, %entry], [%next, %body]
+  %p = getelementptr i8, ptr %d, i64 %i
+  call void @llvm.memcpy.p0.p0.i64(ptr %p, ptr %s, i64 %n, i1 false)
+  %next = add i64 %i, 1
+  %c = icmp eq i64 %next, 100
+  br i1 %c, label %end, label %body
+end:
+  ret void
 }
 
 ; CHECK-LABEL: fallback:

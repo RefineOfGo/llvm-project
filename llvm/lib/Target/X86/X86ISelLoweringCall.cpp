@@ -2154,8 +2154,13 @@ X86TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
         Slot = DAG.getNode(X86ISD::WrapperRIP, dl, VT,
                            DAG.getTargetExternalSymbol(Name, VT));
       }
+      // Only the call target is observable here. The runtime may replace
+      // libc at startup, but either implementation remains valid for every
+      // call, so a caller may reuse its choice across initialization.
       Callee = DAG.getLoad(VT, dl, DAG.getEntryNode(), Slot,
-                           MachinePointerInfo(), Align(8));
+                           MachinePointerInfo(), Align(8),
+                           MachineMemOperand::MOInvariant |
+                               MachineMemOperand::MODereferenceable);
     }
   }
   bool Is64Bit        = Subtarget.is64Bit();

@@ -9,17 +9,25 @@
 #ifndef LLVM_LIB_TARGET_X86_X86ROGMEMOPS_H
 #define LLVM_LIB_TARGET_X86_X86ROGMEMOPS_H
 
-#include "llvm/ADT/StringRef.h"
 #include "llvm/IR/CallingConv.h"
 
 namespace llvm {
-class GlobalValue;
-class X86Subtarget;
+class MachineIRBuilder;
+class MachineInstrBuilder;
+class MachineOperand;
+class SDLoc;
+class SDValue;
+class SelectionDAG;
 
-// Only direct calls are eligible. The runtime takes the original libc
-// functions' addresses to initialize its fallback dispatch slots.
-const char *getROGMemOp(const X86Subtarget &ST, CallingConv::ID CC,
-                        const GlobalValue *GV, StringRef ExternalName = {});
+/// Return the dispatch target for a ROG memory call, or Callee unchanged.
+SDValue lowerROGMemOpCallee(SDValue Callee, CallingConv::ID CC,
+                            SelectionDAG &DAG, const SDLoc &DL);
+
+/// Leave MIB empty for ordinary calls. Return false if GlobalISel must fall
+/// back to SelectionDAG for this call.
+bool tryBuildROGMemOpCall(MachineIRBuilder &Builder,
+                          const MachineOperand &Callee, CallingConv::ID CC,
+                          MachineInstrBuilder &MIB);
 } // namespace llvm
 
 #endif

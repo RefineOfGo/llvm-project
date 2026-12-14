@@ -79,6 +79,7 @@ set(sources
   X86PartialReduction.cpp
   X86RegisterInfo.cpp
   X86ReturnThunks.cpp
+  X86ROGMemOps.cpp
   X86SelectionDAGInfo.cpp
   X86ShuffleDecodeConstantPool.cpp
   X86SpeculativeLoadHardening.cpp

@@ -21,7 +21,6 @@
 #include "X86ROGMemOps.h"
 #include "X86TargetMachine.h"
 #include "llvm/ADT/Statistic.h"
-#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/ObjCARCUtil.h"
 #include "llvm/CodeGen/MachineJumpTableInfo.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
@@ -29,7 +28,6 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
-#include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/CFGuard.h"
 
 #define DEBUG_TYPE "x86-isel"
@@ -37,26 +35,6 @@
 using namespace llvm;
 
 STATISTIC(NumTailCalls, "Number of tail calls");
-
-static cl::opt<bool> ROGMemOps(
-    "rog-memops", cl::Hidden, cl::init(false),
-    cl::desc("Lower memory calls to the ROG runtime on Linux x86-64"));
-
-const char *llvm::getROGMemOp(const X86Subtarget &ST, CallingConv::ID CC,
-                              const GlobalValue *GV, StringRef ExternalName) {
-  if (!ROGMemOps || !ST.isTarget64BitLP64() || !ST.isTargetLinux() ||
-      (CC != CallingConv::C && CC != CallingConv::X86_64_SysV))
-    return nullptr;
-  if (GV && (!isa<Function>(GV) || !GV->isDeclaration() ||
-             !GV->hasExternalLinkage()))
-    return nullptr;
-  return StringSwitch<const char *>(GV ? GV->getName() : ExternalName)
-      .Case("memcpy", "rog_memcpy_slot")
-      .Case("memmove", "rog_memmove_slot")
-      .Case("memcmp", "rog_memcmp_slot")
-      .Case("bcmp", "rog_bcmp_slot")
-      .Default(nullptr);
-}
 
 /// Call this when the user attempts to do something unsupported, like
 /// returning a double without SSE2 enabled on x86_64. This is not fatal, unlike
@@ -2119,50 +2097,13 @@ X86TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   SmallVectorImpl<SDValue> &OutVals     = CLI.OutVals;
   SmallVectorImpl<ISD::InputArg> &Ins   = CLI.Ins;
   SDValue Chain                         = CLI.Chain;
-  SDValue Callee                        = CLI.Callee;
+  SDValue Callee = lowerROGMemOpCallee(CLI.Callee, CLI.CallConv, DAG, dl);
   CallingConv::ID CallConv              = CLI.CallConv;
   bool &isTailCall                      = CLI.IsTailCall;
   bool isVarArg                         = CLI.IsVarArg;
   const auto *CB                        = CLI.CB;
 
   MachineFunction &MF = DAG.getMachineFunction();
-  // Keep intrinsic expansion and libcall optimizations intact until the
-  // call survives selection. Handle both IR calls and DAG-generated libcalls.
-  if (ROGMemOps) {
-    const char *Name = nullptr;
-    if (auto *GA = dyn_cast<GlobalAddressSDNode>(Callee)) {
-      if (!GA->getOffset())
-        Name = getROGMemOp(Subtarget, CallConv, GA->getGlobal());
-    } else if (auto *ES = dyn_cast<ExternalSymbolSDNode>(Callee)) {
-      Name = getROGMemOp(Subtarget, CallConv, nullptr, ES->getSymbol());
-    }
-    if (Name) {
-      // Use a writable runtime slot in place of libc's GOT entry. The slot
-      // always holds a valid target, including before runtime initialization.
-      EVT VT = Callee.getValueType();
-      SDValue Slot;
-      if (DAG.getTarget().getCodeModel() == CodeModel::Large) {
-        // Slots are local to the executable. Address them relative to the
-        // GOT base in PIC code to avoid another pointer load through the GOT.
-        unsigned char Flags = Subtarget.classifyLocalReference(nullptr);
-        Slot = DAG.getNode(X86ISD::Wrapper, dl, VT,
-                           DAG.getTargetExternalSymbol(Name, VT, Flags));
-        if (Flags == X86II::MO_GOTOFF)
-          Slot = DAG.getNode(ISD::ADD, dl, VT,
-                             DAG.getNode(X86ISD::GlobalBaseReg, dl, VT), Slot);
-      } else {
-        Slot = DAG.getNode(X86ISD::WrapperRIP, dl, VT,
-                           DAG.getTargetExternalSymbol(Name, VT));
-      }
-      // Only the call target is observable here. The runtime may replace
-      // libc at startup, but either implementation remains valid for every
-      // call, so a caller may reuse its choice across initialization.
-      Callee = DAG.getLoad(VT, dl, DAG.getEntryNode(), Slot,
-                           MachinePointerInfo(), Align(8),
-                           MachineMemOperand::MOInvariant |
-                               MachineMemOperand::MODereferenceable);
-    }
-  }
   bool Is64Bit        = Subtarget.is64Bit();
   bool IsWin64 = Subtarget.isCallingConvWin64(CallConv);
   bool ShouldGuaranteeTCO = shouldGuaranteeTCO(

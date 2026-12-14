@@ -44,7 +44,6 @@
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Value.h"
-#include "llvm/Target/TargetMachine.h"
 #include <cassert>
 #include <cstdint>
 
@@ -342,24 +341,16 @@ bool X86CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
 
   // Create a temporarily-floating call instruction so we can add the implicit
   // uses of arg registers.
-  bool Is64Bit = STI.is64Bit();
-  const auto &Callee = Info.Callee;
-  const char *Slot = nullptr;
-  if ((Callee.isGlobal() || Callee.isSymbol()) && !Callee.getOffset()) {
-    const auto *GV = Callee.isGlobal() ? Callee.getGlobal() : nullptr;
-    Slot = getROGMemOp(STI, Info.CallConv, GV,
-                       GV ? "" : Callee.getSymbolName());
-    if (Slot && MF.getTarget().getCodeModel() == CodeModel::Large)
-      return false;
+  MachineInstrBuilder MIB;
+  if (!tryBuildROGMemOpCall(MIRBuilder, Info.Callee, Info.CallConv, MIB))
+    return false;
+  if (!MIB.getInstr()) {
+    bool Is64Bit = STI.is64Bit();
+    unsigned CallOpc = Info.Callee.isReg()
+                           ? (Is64Bit ? X86::CALL64r : X86::CALL32r)
+                           : (Is64Bit ? X86::CALL64pcrel32 : X86::CALLpcrel32);
+    MIB = MIRBuilder.buildInstrNoInsert(CallOpc).add(Info.Callee);
   }
-  unsigned CallOpc = Callee.isReg()
-                         ? (Is64Bit ? X86::CALL64r : X86::CALL32r)
-                         : (Is64Bit ? X86::CALL64pcrel32 : X86::CALLpcrel32);
-  auto MIB = MIRBuilder.buildInstrNoInsert(Slot ? X86::CALL64m : CallOpc);
-  if (Slot)
-    MIB.addReg(X86::RIP).addImm(1).addReg(0).addExternalSymbol(Slot).addReg(0);
-  else
-    MIB.add(Callee);
   MIB.addRegMask(TRI->getCallPreservedMask(MF, Info.CallConv));
 
   SmallVector<ArgInfo, 8> SplitArgs;

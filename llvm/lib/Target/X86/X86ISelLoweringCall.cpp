@@ -18,8 +18,10 @@
 #include "X86ISelLowering.h"
 #include "X86InstrBuilder.h"
 #include "X86MachineFunctionInfo.h"
+#include "X86ROGMemOps.h"
 #include "X86TargetMachine.h"
 #include "llvm/ADT/Statistic.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/ObjCARCUtil.h"
 #include "llvm/CodeGen/MachineJumpTableInfo.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
@@ -27,6 +29,7 @@
 #include "llvm/IR/DiagnosticInfo.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Transforms/CFGuard.h"
 
 #define DEBUG_TYPE "x86-isel"
@@ -34,6 +37,26 @@
 using namespace llvm;
 
 STATISTIC(NumTailCalls, "Number of tail calls");
+
+static cl::opt<bool> ROGMemOps(
+    "rog-memops", cl::Hidden, cl::init(false),
+    cl::desc("Lower memory calls to the ROG runtime on Linux x86-64"));
+
+const char *llvm::getROGMemOp(const X86Subtarget &ST, CallingConv::ID CC,
+                              const GlobalValue *GV, StringRef ExternalName) {
+  if (!ROGMemOps || !ST.isTarget64BitLP64() || !ST.isTargetLinux() ||
+      (CC != CallingConv::C && CC != CallingConv::X86_64_SysV))
+    return nullptr;
+  if (GV && (!isa<Function>(GV) || !GV->isDeclaration() ||
+             !GV->hasExternalLinkage()))
+    return nullptr;
+  return StringSwitch<const char *>(GV ? GV->getName() : ExternalName)
+      .Case("memcpy", "rog_memcpy")
+      .Case("memmove", "rog_memmove")
+      .Case("memcmp", "rog_memcmp")
+      .Case("bcmp", "rog_bcmp")
+      .Default(nullptr);
+}
 
 /// Call this when the user attempts to do something unsupported, like
 /// returning a double without SSE2 enabled on x86_64. This is not fatal, unlike
@@ -2103,6 +2126,26 @@ X86TargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   const auto *CB                        = CLI.CB;
 
   MachineFunction &MF = DAG.getMachineFunction();
+  // Keep intrinsic expansion and libcall optimizations intact until the
+  // call survives selection. Handle both IR calls and DAG-generated libcalls.
+  if (ROGMemOps) {
+    const char *Name = nullptr;
+    if (auto *GA = dyn_cast<GlobalAddressSDNode>(Callee)) {
+      if (!GA->getOffset())
+        Name = getROGMemOp(Subtarget, CallConv, GA->getGlobal());
+    } else if (auto *ES = dyn_cast<ExternalSymbolSDNode>(Callee)) {
+      Name = getROGMemOp(Subtarget, CallConv, nullptr, ES->getSymbol());
+    }
+    if (Name) {
+      // RtLibUseGOT is for external libcalls. ROG links these entry points
+      // into the executable, so use a direct branch when in range. PLT32 also
+      // allows a plugin to resolve its runtime calls through the host.
+      EVT VT = Callee.getValueType();
+      Callee = DAG.getTarget().getCodeModel() == CodeModel::Large
+                   ? DAG.getExternalSymbol(Name, VT)
+                   : DAG.getTargetExternalSymbol(Name, VT, X86II::MO_PLT);
+    }
+  }
   bool Is64Bit        = Subtarget.is64Bit();
   bool IsWin64 = Subtarget.isCallingConvWin64(CallConv);
   bool ShouldGuaranteeTCO = shouldGuaranteeTCO(

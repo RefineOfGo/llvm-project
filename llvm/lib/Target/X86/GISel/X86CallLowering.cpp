@@ -17,6 +17,7 @@
 #include "X86ISelLowering.h"
 #include "X86InstrInfo.h"
 #include "X86MachineFunctionInfo.h"
+#include "X86ROGMemOps.h"
 #include "X86RegisterInfo.h"
 #include "X86Subtarget.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -341,6 +342,13 @@ bool X86CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
   // Create a temporarily-floating call instruction so we can add the implicit
   // uses of arg registers.
   bool Is64Bit = STI.is64Bit();
+  auto &Callee = Info.Callee;
+  if ((Callee.isGlobal() || Callee.isSymbol()) && !Callee.getOffset()) {
+    const auto *GV = Callee.isGlobal() ? Callee.getGlobal() : nullptr;
+    if (const char *Name = getROGMemOp(STI, Info.CallConv, GV,
+                                       GV ? "" : Callee.getSymbolName()))
+      Callee = MachineOperand::CreateES(Name, X86II::MO_PLT);
+  }
   unsigned CallOpc = Info.Callee.isReg()
                          ? (Is64Bit ? X86::CALL64r : X86::CALL32r)
                          : (Is64Bit ? X86::CALL64pcrel32 : X86::CALLpcrel32);

@@ -17,6 +17,7 @@
 #include "X86ISelLowering.h"
 #include "X86InstrInfo.h"
 #include "X86MachineFunctionInfo.h"
+#include "X86ROGMemOps.h"
 #include "X86RegisterInfo.h"
 #include "X86Subtarget.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -340,14 +341,17 @@ bool X86CallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
 
   // Create a temporarily-floating call instruction so we can add the implicit
   // uses of arg registers.
-  bool Is64Bit = STI.is64Bit();
-  unsigned CallOpc = Info.Callee.isReg()
-                         ? (Is64Bit ? X86::CALL64r : X86::CALL32r)
-                         : (Is64Bit ? X86::CALL64pcrel32 : X86::CALLpcrel32);
-
-  auto MIB = MIRBuilder.buildInstrNoInsert(CallOpc)
-                 .add(Info.Callee)
-                 .addRegMask(TRI->getCallPreservedMask(MF, Info.CallConv));
+  MachineInstrBuilder MIB;
+  if (!tryBuildROGMemOpCall(MIRBuilder, Info.Callee, Info.CallConv, MIB))
+    return false;
+  if (!MIB.getInstr()) {
+    bool Is64Bit = STI.is64Bit();
+    unsigned CallOpc = Info.Callee.isReg()
+                           ? (Is64Bit ? X86::CALL64r : X86::CALL32r)
+                           : (Is64Bit ? X86::CALL64pcrel32 : X86::CALLpcrel32);
+    MIB = MIRBuilder.buildInstrNoInsert(CallOpc).add(Info.Callee);
+  }
+  MIB.addRegMask(TRI->getCallPreservedMask(MF, Info.CallConv));
 
   SmallVector<ArgInfo, 8> SplitArgs;
   for (const auto &OrigArg : Info.OrigArgs) {

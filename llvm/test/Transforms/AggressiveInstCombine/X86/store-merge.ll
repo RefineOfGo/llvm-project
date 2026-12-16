@@ -577,23 +577,11 @@ define void @test_i32_wrong_ptr_offset(i32 %x, ptr %p) {
   ret void
 }
 
-define void @test_i32_wrong_endian(i32 %x, ptr %p) {
-; CHECK-LABEL: define void @test_i32_wrong_endian(
+define void @test_i32_bswap(i32 %x, ptr %p) {
+; CHECK-LABEL: define void @test_i32_bswap(
 ; CHECK-SAME: i32 [[X:%.*]], ptr [[P:%.*]]) {
-; CHECK-NEXT:    [[X_0:%.*]] = trunc i32 [[X]] to i8
-; CHECK-NEXT:    [[GEP_0:%.*]] = getelementptr i8, ptr [[P]], i64 3
-; CHECK-NEXT:    store i8 [[X_0]], ptr [[GEP_0]], align 1
-; CHECK-NEXT:    [[SHR_1:%.*]] = lshr i32 [[X]], 8
-; CHECK-NEXT:    [[X_1:%.*]] = trunc i32 [[SHR_1]] to i8
-; CHECK-NEXT:    [[GEP_1:%.*]] = getelementptr i8, ptr [[P]], i64 2
-; CHECK-NEXT:    store i8 [[X_1]], ptr [[GEP_1]], align 1
-; CHECK-NEXT:    [[SHR_2:%.*]] = lshr i32 [[X]], 16
-; CHECK-NEXT:    [[X_2:%.*]] = trunc i32 [[SHR_2]] to i8
-; CHECK-NEXT:    [[GEP_2:%.*]] = getelementptr i8, ptr [[P]], i64 1
-; CHECK-NEXT:    store i8 [[X_2]], ptr [[GEP_2]], align 1
-; CHECK-NEXT:    [[SHR_3:%.*]] = lshr i32 [[X]], 24
-; CHECK-NEXT:    [[X_3:%.*]] = trunc i32 [[SHR_3]] to i8
-; CHECK-NEXT:    store i8 [[X_3]], ptr [[P]], align 1
+; CHECK-NEXT:    [[TMP1:%.*]] = call i32 @llvm.bswap.i32(i32 [[X]])
+; CHECK-NEXT:    store i32 [[TMP1]], ptr [[P]], align 1
 ; CHECK-NEXT:    ret void
 ;
   %x.0 = trunc i32 %x to i8
@@ -610,6 +598,206 @@ define void @test_i32_wrong_endian(i32 %x, ptr %p) {
   %shr.3 = lshr i32 %x, 24
   %x.3 = trunc i32 %shr.3 to i8
   store i8 %x.3, ptr %p
+  ret void
+}
+
+define void @test_i16_bswap_mid(i32 %x, ptr %p) {
+; CHECK-LABEL: define void @test_i16_bswap_mid(
+; CHECK-SAME: i32 [[X:%.*]], ptr [[P:%.*]]) {
+; CHECK-NEXT:    [[TMP1:%.*]] = lshr i32 [[X]], 8
+; CHECK-NEXT:    [[TMP2:%.*]] = trunc i32 [[TMP1]] to i16
+; CHECK-NEXT:    [[TMP3:%.*]] = call i16 @llvm.bswap.i16(i16 [[TMP2]])
+; CHECK-NEXT:    store i16 [[TMP3]], ptr [[P]], align 1
+; CHECK-NEXT:    ret void
+;
+  %hi = lshr i32 %x, 16
+  %lo = lshr i32 %x, 8
+  %a = trunc i32 %hi to i8
+  %b = trunc i32 %lo to i8
+  %q = getelementptr i8, ptr %p, i64 1
+  store i8 %a, ptr %p, align 1
+  store i8 %b, ptr %q, align 1
+  ret void
+}
+
+; bswap requires an even byte count.
+define void @test_reverse_3_bytes(i32 %x, ptr %p) {
+; CHECK-LABEL: define void @test_reverse_3_bytes(
+; CHECK-SAME: i32 [[X:%.*]], ptr [[P:%.*]]) {
+; CHECK-NEXT:    [[S0:%.*]] = lshr i32 [[X]], 16
+; CHECK-NEXT:    [[B0:%.*]] = trunc i32 [[S0]] to i8
+; CHECK-NEXT:    store i8 [[B0]], ptr [[P]], align 1
+; CHECK-NEXT:    [[S1:%.*]] = lshr i32 [[X]], 8
+; CHECK-NEXT:    [[B1:%.*]] = trunc i32 [[S1]] to i8
+; CHECK-NEXT:    [[P1:%.*]] = getelementptr i8, ptr [[P]], i64 1
+; CHECK-NEXT:    store i8 [[B1]], ptr [[P1]], align 1
+; CHECK-NEXT:    [[B2:%.*]] = trunc i32 [[X]] to i8
+; CHECK-NEXT:    [[P2:%.*]] = getelementptr i8, ptr [[P]], i64 2
+; CHECK-NEXT:    store i8 [[B2]], ptr [[P2]], align 1
+; CHECK-NEXT:    ret void
+;
+  %s0 = lshr i32 %x, 16
+  %b0 = trunc i32 %s0 to i8
+  store i8 %b0, ptr %p, align 1
+  %s1 = lshr i32 %x, 8
+  %b1 = trunc i32 %s1 to i8
+  %p1 = getelementptr i8, ptr %p, i64 1
+  store i8 %b1, ptr %p1, align 1
+  %b2 = trunc i32 %x to i8
+  %p2 = getelementptr i8, ptr %p, i64 2
+  store i8 %b2, ptr %p2, align 1
+  ret void
+}
+
+; An even byte count still requires a legal store type (i48 here).
+define void @test_reverse_6_bytes(i64 %x, ptr %p) {
+; CHECK-LABEL: define void @test_reverse_6_bytes(
+; CHECK-SAME: i64 [[X:%.*]], ptr [[P:%.*]]) {
+; CHECK-NEXT:    [[S0:%.*]] = lshr i64 [[X]], 40
+; CHECK-NEXT:    [[B0:%.*]] = trunc i64 [[S0]] to i8
+; CHECK-NEXT:    store i8 [[B0]], ptr [[P]], align 1
+; CHECK-NEXT:    [[S1:%.*]] = lshr i64 [[X]], 32
+; CHECK-NEXT:    [[B1:%.*]] = trunc i64 [[S1]] to i8
+; CHECK-NEXT:    [[P1:%.*]] = getelementptr i8, ptr [[P]], i64 1
+; CHECK-NEXT:    store i8 [[B1]], ptr [[P1]], align 1
+; CHECK-NEXT:    [[S2:%.*]] = lshr i64 [[X]], 24
+; CHECK-NEXT:    [[B2:%.*]] = trunc i64 [[S2]] to i8
+; CHECK-NEXT:    [[P2:%.*]] = getelementptr i8, ptr [[P]], i64 2
+; CHECK-NEXT:    store i8 [[B2]], ptr [[P2]], align 1
+; CHECK-NEXT:    [[S3:%.*]] = lshr i64 [[X]], 16
+; CHECK-NEXT:    [[B3:%.*]] = trunc i64 [[S3]] to i8
+; CHECK-NEXT:    [[P3:%.*]] = getelementptr i8, ptr [[P]], i64 3
+; CHECK-NEXT:    store i8 [[B3]], ptr [[P3]], align 1
+; CHECK-NEXT:    [[S4:%.*]] = lshr i64 [[X]], 8
+; CHECK-NEXT:    [[B4:%.*]] = trunc i64 [[S4]] to i8
+; CHECK-NEXT:    [[P4:%.*]] = getelementptr i8, ptr [[P]], i64 4
+; CHECK-NEXT:    store i8 [[B4]], ptr [[P4]], align 1
+; CHECK-NEXT:    [[B5:%.*]] = trunc i64 [[X]] to i8
+; CHECK-NEXT:    [[P5:%.*]] = getelementptr i8, ptr [[P]], i64 5
+; CHECK-NEXT:    store i8 [[B5]], ptr [[P5]], align 1
+; CHECK-NEXT:    ret void
+;
+  %s0 = lshr i64 %x, 40
+  %b0 = trunc i64 %s0 to i8
+  store i8 %b0, ptr %p, align 1
+  %s1 = lshr i64 %x, 32
+  %b1 = trunc i64 %s1 to i8
+  %p1 = getelementptr i8, ptr %p, i64 1
+  store i8 %b1, ptr %p1, align 1
+  %s2 = lshr i64 %x, 24
+  %b2 = trunc i64 %s2 to i8
+  %p2 = getelementptr i8, ptr %p, i64 2
+  store i8 %b2, ptr %p2, align 1
+  %s3 = lshr i64 %x, 16
+  %b3 = trunc i64 %s3 to i8
+  %p3 = getelementptr i8, ptr %p, i64 3
+  store i8 %b3, ptr %p3, align 1
+  %s4 = lshr i64 %x, 8
+  %b4 = trunc i64 %s4 to i8
+  %p4 = getelementptr i8, ptr %p, i64 4
+  store i8 %b4, ptr %p4, align 1
+  %b5 = trunc i64 %x to i8
+  %p5 = getelementptr i8, ptr %p, i64 5
+  store i8 %b5, ptr %p5, align 1
+  ret void
+}
+
+; A byte swap would also reverse the bytes inside each halfword.
+define void @test_reverse_halfwords(i32 %x, ptr %p) {
+; CHECK-LABEL: define void @test_reverse_halfwords(
+; CHECK-SAME: i32 [[X:%.*]], ptr [[P:%.*]]) {
+; CHECK-NEXT:    [[HI:%.*]] = lshr i32 [[X]], 16
+; CHECK-NEXT:    [[A:%.*]] = trunc i32 [[HI]] to i16
+; CHECK-NEXT:    [[B:%.*]] = trunc i32 [[X]] to i16
+; CHECK-NEXT:    [[Q:%.*]] = getelementptr i8, ptr [[P]], i64 2
+; CHECK-NEXT:    store i16 [[A]], ptr [[P]], align 1
+; CHECK-NEXT:    store i16 [[B]], ptr [[Q]], align 1
+; CHECK-NEXT:    ret void
+;
+  %hi = lshr i32 %x, 16
+  %a = trunc i32 %hi to i16
+  %b = trunc i32 %x to i16
+  %q = getelementptr i8, ptr %p, i64 2
+  store i16 %a, ptr %p, align 1
+  store i16 %b, ptr %q, align 1
+  ret void
+}
+
+define void @test_reverse_gap(i16 %x, ptr %p) {
+; CHECK-LABEL: define void @test_reverse_gap(
+; CHECK-SAME: i16 [[X:%.*]], ptr [[P:%.*]]) {
+; CHECK-NEXT:    [[HI:%.*]] = lshr i16 [[X]], 8
+; CHECK-NEXT:    [[A:%.*]] = trunc i16 [[HI]] to i8
+; CHECK-NEXT:    [[B:%.*]] = trunc i16 [[X]] to i8
+; CHECK-NEXT:    [[Q:%.*]] = getelementptr i8, ptr [[P]], i64 2
+; CHECK-NEXT:    store i8 [[A]], ptr [[P]], align 1
+; CHECK-NEXT:    store i8 [[B]], ptr [[Q]], align 1
+; CHECK-NEXT:    ret void
+;
+  %hi = lshr i16 %x, 8
+  %a = trunc i16 %hi to i8
+  %b = trunc i16 %x to i8
+  %q = getelementptr i8, ptr %p, i64 2
+  store i8 %a, ptr %p, align 1
+  store i8 %b, ptr %q, align 1
+  ret void
+}
+
+; Byte extraction precedes the capacity check, stores follow the join.
+declare ptr @grow(ptr)
+define void @test_i64_bswap_join(i64 %x, ptr %p, i1 %small) {
+; CHECK-LABEL: define void @test_i64_bswap_join(
+; CHECK-SAME: i64 [[X:%.*]], ptr [[P:%.*]], i1 [[SMALL:%.*]]) {
+; CHECK-NEXT:  [[ENTRY:.*]]:
+; CHECK-NEXT:    br i1 [[SMALL]], label %[[SLOW:.*]], label %[[JOIN:.*]]
+; CHECK:       [[SLOW]]:
+; CHECK-NEXT:    [[Q:%.*]] = call ptr @grow(ptr [[P]])
+; CHECK-NEXT:    br label %[[JOIN]]
+; CHECK:       [[JOIN]]:
+; CHECK-NEXT:    [[DST:%.*]] = phi ptr [ [[P]], %[[ENTRY]] ], [ [[Q]], %[[SLOW]] ]
+; CHECK-NEXT:    [[TMP0:%.*]] = call i64 @llvm.bswap.i64(i64 [[X]])
+; CHECK-NEXT:    store i64 [[TMP0]], ptr [[DST]], align 1
+; CHECK-NEXT:    ret void
+;
+entry:
+  %s0 = lshr i64 %x, 56
+  %b0 = trunc i64 %s0 to i8
+  %s1 = lshr i64 %x, 48
+  %b1 = trunc i64 %s1 to i8
+  %s2 = lshr i64 %x, 40
+  %b2 = trunc i64 %s2 to i8
+  %s3 = lshr i64 %x, 32
+  %b3 = trunc i64 %s3 to i8
+  %s4 = lshr i64 %x, 24
+  %b4 = trunc i64 %s4 to i8
+  %s5 = lshr i64 %x, 16
+  %b5 = trunc i64 %s5 to i8
+  %s6 = lshr i64 %x, 8
+  %b6 = trunc i64 %s6 to i8
+  %b7 = trunc i64 %x to i8
+  br i1 %small, label %slow, label %join
+
+slow:
+  %q = call ptr @grow(ptr %p)
+  br label %join
+
+join:
+  %dst = phi ptr [ %p, %entry ], [ %q, %slow ]
+  store i8 %b0, ptr %dst, align 1
+  %p1 = getelementptr i8, ptr %dst, i64 1
+  store i8 %b1, ptr %p1, align 1
+  %p2 = getelementptr i8, ptr %dst, i64 2
+  store i8 %b2, ptr %p2, align 1
+  %p3 = getelementptr i8, ptr %dst, i64 3
+  store i8 %b3, ptr %p3, align 1
+  %p4 = getelementptr i8, ptr %dst, i64 4
+  store i8 %b4, ptr %p4, align 1
+  %p5 = getelementptr i8, ptr %dst, i64 5
+  store i8 %b5, ptr %p5, align 1
+  %p6 = getelementptr i8, ptr %dst, i64 6
+  store i8 %b6, ptr %p6, align 1
+  %p7 = getelementptr i8, ptr %dst, i64 7
+  store i8 %b7, ptr %p7, align 1
   ret void
 }
 

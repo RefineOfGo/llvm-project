@@ -1539,7 +1539,8 @@ static std::optional<PartStore> matchPartStore(Instruction &I,
 
 static bool mergeConsecutivePartStores(ArrayRef<PartStore> Parts,
                                        unsigned Width, const DataLayout &DL,
-                                       TargetTransformInfo &TTI) {
+                                       TargetTransformInfo &TTI,
+                                       bool ReverseBytes = false) {
   if (Parts.size() < 2)
     return false;
 
@@ -1559,9 +1560,12 @@ static bool mergeConsecutivePartStores(ArrayRef<PartStore> Parts,
   // Generate the combined store.
   IRBuilder<> Builder(First.Store);
   Value *Val = First.Val;
-  if (First.ValOffset != 0)
-    Val = Builder.CreateLShr(Val, First.ValOffset);
+  uint64_t LowBit = ReverseBytes ? Parts.back().ValOffset : First.ValOffset;
+  if (LowBit != 0)
+    Val = Builder.CreateLShr(Val, LowBit);
   Val = Builder.CreateZExtOrTrunc(Val, NewTy);
+  if (ReverseBytes)
+    Val = Builder.CreateUnaryIntrinsic(Intrinsic::bswap, Val);
   StoreInst *Store = Builder.CreateAlignedStore(
       Val, First.Store->getPointerOperand(), First.Store->getAlign());
 
@@ -1587,6 +1591,21 @@ static bool mergeConsecutivePartStores(ArrayRef<PartStore> Parts,
   return true;
 }
 
+// bswap requires an even number of bytes. Reversing wider parts would
+// also swap the bytes within each part.
+static bool isReverseByteStore(ArrayRef<PartStore> Parts) {
+  if (Parts.size() % 2 != 0)
+    return false;
+
+  const PartStore &First = Parts.front();
+  for (const auto &[I, Part] : enumerate(Parts)) {
+    if (Part.ValWidth != 8 || Part.PtrOffset - First.PtrOffset != I ||
+        Part.ValOffset + I * 8 != First.ValOffset)
+      return false;
+  }
+  return true;
+}
+
 static bool mergePartStores(SmallVectorImpl<PartStore> &Parts,
                             const DataLayout &DL, TargetTransformInfo &TTI) {
   if (Parts.size() < 2)
@@ -1596,8 +1615,12 @@ static bool mergePartStores(SmallVectorImpl<PartStore> &Parts,
   // Sort the parts by pointer offset, and make sure they are consistent with
   // the value offsets. Also check that the value is fully covered without
   // overlaps.
-  bool Changed = false;
   llvm::sort(Parts);
+  if (isReverseByteStore(Parts))
+    return mergeConsecutivePartStores(Parts, Parts.size() * 8, DL, TTI,
+                                      /*ReverseBytes=*/true);
+
+  bool Changed = false;
   int64_t LastEndOffsetFromFirst = 0;
   const PartStore *First = &Parts[0];
   for (const PartStore &Part : Parts) {

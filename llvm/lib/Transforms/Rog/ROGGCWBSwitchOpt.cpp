@@ -17,6 +17,7 @@
 #include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/MemoryLocation.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -109,30 +110,114 @@ static bool isROGGCWBSwitchLoad(const LoadInst *LI, const Value *SwitchObject) {
          LI->getPointerOperand()->stripPointerCastsAndAliases() == SwitchObject;
 }
 
+static bool isIgnoredMarkerIntrinsic(const Instruction &I) {
+  if (isa<DbgInfoIntrinsic>(I) || isa<PseudoProbeInst>(I) ||
+      isa<LifetimeIntrinsic>(I))
+    return true;
+  if (const auto *II = dyn_cast<IntrinsicInst>(&I)) {
+    switch (II->getIntrinsicID()) {
+    case Intrinsic::assume:
+    case Intrinsic::expect:
+    case Intrinsic::expect_with_probability:
+    case Intrinsic::experimental_noalias_scope_decl:
+    case Intrinsic::invariant_start:
+    case Intrinsic::invariant_end:
+      return true;
+    default:
+      break;
+    }
+  }
+  return false;
+}
+
+static bool isNonBlockingRustWbBufferMethod(StringRef Name) {
+  // Strip ThinLTO promotion suffixes such as ".llvm.123456".
+  StringRef BaseName = Name.split('.').first;
+  if (!BaseName.starts_with("_R") || !BaseName.contains("WbBuffer"))
+    return false;
+
+  std::string Demangled =
+      llvm::demangle(std::string_view(BaseName.data(), BaseName.size()));
+  StringRef Rest(Demangled);
+  constexpr StringRef WbBufferPrefix =
+      "<rog_runtime::gc::wb_buffer::WbBuffer>::";
+  if (!Rest.consume_front(WbBufferPrefix))
+    return false;
+
+  if (Rest == "bulk_pre_write_fair")
+    return true;
+
+  StringRef Method = Rest.split("::").first;
+  StringRef Suffix = Rest.drop_front(Method.size());
+  // Generic barrier methods demangle to "<...>::method::<T>" where the single
+  // balanced generic argument list reaches the end of the symbol (rejecting
+  // nested closures or inner helper functions).
+  if (!Suffix.starts_with("::<") || !Suffix.ends_with('>'))
+    return false;
+  unsigned Depth = 0;
+  for (size_t I = 2, E = Suffix.size(); I != E; ++I) {
+    if (Suffix[I] == '<') {
+      ++Depth;
+    } else if (Suffix[I] == '>') {
+      if (Depth == 0)
+        return false;
+      --Depth;
+      if (Depth == 0 && I + 1 != E)
+        return false;
+    }
+  }
+  if (Depth != 0)
+    return false;
+
+  return StringSwitch<bool>(Method)
+      .Cases(
+          {
+              "typed_bulk_pre_write",
+              "typed_bulk_pre_write_fair",
+              "typed_dst_bulk_write_barrier",
+              "typed_src_bulk_write_barrier",
+          },
+          true)
+      .Default(false);
+}
+
 static bool isNonBlockingCall(const Function *Callee) {
   if (Callee == nullptr)
     return false;
 
-  return StringSwitch<bool>(Callee->getName())
-      .Cases(
-          {
-              // write barrier
-              "pre_write_1",
-              "pre_write_2",
-              "bulk_pre_write",
-              // bulk write barrier
-              "dst_bulk_write_barrier",
-              "src_bulk_write_barrier",
-          },
-          true)
-      .Default(false);
+  StringRef Name = Callee->getName();
+  bool Matched = StringSwitch<bool>(Name)
+                     .Cases(
+                         {
+                             // write barrier
+                             "pre_write_1",
+                             "pre_write_2",
+                             "bulk_pre_write",
+                             // bulk write barrier
+                             "dst_bulk_write_barrier",
+                             "ptrmap_dst_bulk_write_barrier",
+                             "src_bulk_write_barrier",
+                             // non-inlined ABI wrappers
+                             "rog_write_barrier_1",
+                             "rog_write_barrier_2",
+                             "rog_bulk_write_barrier",
+                             "rog_dst_bulk_write_barrier",
+                             "rog_ptrmap_dst_bulk_write_barrier",
+                             "rog_src_bulk_write_barrier",
+                         },
+                         true)
+                     .Default(false);
+  if (Matched)
+    return true;
+
+  return isNonBlockingRustWbBufferMethod(Name);
 }
 
 static bool isBlockingCall(const Instruction &I) {
   auto *CB = dyn_cast<CallBase>(&I);
   if (!CB)
     return false;
-  if (isa<DbgInfoIntrinsic>(CB))
+  if (isIgnoredMarkerIntrinsic(*CB))
     return false;
   const Function *Callee = CB->getCalledFunction();
   // A statepoint preserves the blocking behavior of its wrapped callee.
@@ -180,8 +265,9 @@ static void intersectBudgetState(BudgetState &State, const BudgetState &Other) {
 static void
 transferInstruction(Instruction &I, BudgetState &State,
                     const DenseMap<LoadInst *, unsigned> &LoadToIndex) {
-  // Pseudo probes are profiling markers, not executing calls or safepoints.
-  if (isa<DbgInfoIntrinsic>(I) || isa<PseudoProbeInst>(I))
+  // Marker/annotation intrinsics (debug info, pseudo probes, lifetime/expect
+  // markers) emit no executing calls or safepoints.
+  if (isIgnoredMarkerIntrinsic(I))
     return;
 
   if (isBlockingCall(I)) {

@@ -4729,8 +4729,10 @@ static bool SimplifyCondBranchToCondBranch(CondBrInst *PBI, CondBrInst *BI,
   // predecessors are a conditional branch to one of our destinations,
   // fold the conditions into logical ops and one cond br.
 
-  // Ignore dbg intrinsics.
-  if (&*BB->begin() != BI)
+  // Ignore debug intrinsics and pseudo probes.
+  if (!all_of(drop_end(*BB), [](const Instruction &I) {
+        return I.isDebugOrPseudoInst();
+      }))
     return false;
 
   int PBIOp, BIOp;

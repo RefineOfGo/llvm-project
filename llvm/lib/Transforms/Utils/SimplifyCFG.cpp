@@ -4730,9 +4730,10 @@ static bool SimplifyCondBranchToCondBranch(CondBrInst *PBI, CondBrInst *BI,
   // fold the conditions into logical ops and one cond br.
 
   // Ignore debug intrinsics and pseudo probes.
-  if (!all_of(drop_end(*BB), [](const Instruction &I) {
-        return I.isDebugOrPseudoInst();
-      }))
+  Instruction *First = &BB->front();
+  while (First->isDebugOrPseudoInst())
+    First = First->getNextNode();
+  if (First != BI)
     return false;
 
   int PBIOp, BIOp;

@@ -3800,6 +3800,31 @@ void X86FrameLowering::adjustForROGPrologue(
     allocMBB->sortUniqueLiveIns();
   }
 
+  // Keep the hot check and the normal (possibly shrink-wrapped) prologue
+  // unchanged. Only the growth edge needs a temporary link to the caller.
+  // Compute R11 above, while RSP still denotes the original entry SP.
+  // Rust host programs also use this backend and link a sysroot stub.
+  // Keep that ABI; the ROG runtime links the frame in its assembly entry.
+  const bool LinkFP = MF.getFunction().hasGC();
+  const bool EmitCFI = LinkFP && needsDwarfCFI(MF);
+  const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
+  if (LinkFP) {
+    if (!allocMBB->isLiveIn(X86::RBP))
+      allocMBB->addLiveIn(X86::RBP);
+    allocMBB->sortUniqueLiveIns();
+    BuildMI(allocMBB, DL, TII.get(X86::PUSH64r)).addReg(X86::RBP);
+    if (EmitCFI) {
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::cfiDefCfaOffset(nullptr, 2 * SlotSize),
+               MachineInstr::FrameSetup);
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::createOffset(nullptr, DwarfFP,
+                                              -2 * int(SlotSize)),
+               MachineInstr::FrameSetup);
+    }
+    BuildMI(allocMBB, DL, TII.get(X86::MOV64rr), X86::RBP).addReg(X86::RSP);
+  }
+
   if (MF.getTarget().getCodeModel() == CodeModel::Large) {
     // The stack-growth target may be more than 2 GiB away from a large-model
     // function, so a direct rel32 call is not representable. Preserve the
@@ -3809,45 +3834,20 @@ void X86FrameLowering::adjustForROGPrologue(
     BuildMI(allocMBB, DL, TII.get(X86::MOV64toPQIrr), X86::XMM8)
         .addReg(X86::R11, RegState::Kill);
     BuildMI(allocMBB, DL, TII.get(X86::MOV64ri), X86::R11)
-        .addExternalSymbol(kROGStackCheckFnLarge);
+        .addExternalSymbol(LinkFP ? "rog_morestack_abi_fp_large"
+                                  : kROGStackCheckFnLarge);
     BuildMI(allocMBB, DL, TII.get(X86::CALL64r))
         .addReg(X86::R11, RegState::Kill)
         .addUse(X86::XMM8, RegState::ImplicitKill);
   } else {
     BuildMI(allocMBB, DL, TII.get(X86::CALL64pcrel32))
         .addUse(X86::R11, RegState::ImplicitKill)
-        .addExternalSymbol(kROGStackCheckFn);
+        .addExternalSymbol(LinkFP ? "rog_morestack_abi_fp" : kROGStackCheckFn);
   }
 
-  // ROG precise GC: a stackmap record at the stack-growth call's return
-  // point. The frame-pointer chain drops this function's caller at that call
-  // (no RBP link exists yet), and the GC's frame walk recovers the caller
-  // from the return address at [entry_rsp]; this record is the walk's
-  // positive identification of the shape, and its Direct location describes
-  // THIS function's incoming stack-argument area
-  // [entry_rsp + 8, entry_rsp + 8 + args) -- the one span of the combined
-  // region no other record describes (the function is stopped at its entry,
-  // where it has no safepoint records, and the caller's record deliberately
-  // omits handed-off outgoing arguments). Not one instruction of the check
-  // sequence moves RSP, so RSP at this call IS the entry RSP and the record
-  // needs no frame geometry: the runtime evaluates it at the recovered entry
-  // RSP (see scan_morestack_frame in the runtime). Emitted for every
-  // GC-managed ("rog" strategy) function, argument area or not: an empty
-  // record still says "no stack arguments" and self-describes the object as
-  // built by a toolchain that emits argument records, which is what lets the
-  // walk drop the combined region's conservative scan without trusting
-  // toolchain provenance.
-  //
-  // Functions WITHOUT a GC strategy (the Rust runtime and std built by
-  // ROG's rustc, which carry the same stack check) get no record: the GC
-  // walk never consumes stack maps for Rust frames (it identifies their
-  // stack-growth callsites by instruction bytes and scans conservatively),
-  // and emitting one would materialize an .llvm_stackmaps section with an
-  // 8-byte absolute relocation to the function symbol -- which rust-lld
-  // rejects for preemptible symbols when linking libstd as a PIC dylib
-  // (R_X86_64_64 in a read-only section; ROG's own link uses -z notext and
-  // never hits this).
-  if (MF.getFunction().hasGC()) {
+  // The temporary frame has no locals or CSR spills. Its return PC
+  // identifies the incoming stack arguments even when the body is realigned.
+  if (LinkFP) {
     MachineInstrBuilder StackMapMIB =
         BuildMI(allocMBB, DL, TII.get(TargetOpcode::STACKMAP))
             .addImm(kROGPrologueEntryStackMapID)
@@ -3856,9 +3856,21 @@ void X86FrameLowering::adjustForROGPrologue(
             MF.getInfo<X86MachineFunctionInfo>()->getArgumentStackSize())
       StackMapMIB.addImm(StackMaps::DirectMemRefOp)
           .addReg(X86::RSP)
-          .addImm(SlotSize) // Skip the return-address slot.
+          .addImm(2 * SlotSize) // Saved RBP and return address.
           .addImm(StackMaps::ConstantOp)
           .addImm(ArgBytes); // Size annotation, folded into the Direct slot.
+
+    BuildMI(allocMBB, DL, TII.get(X86::POP64r), X86::RBP);
+    if (EmitCFI) {
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::cfiDefCfaOffset(nullptr, SlotSize),
+               MachineInstr::FrameDestroy);
+      // CFIInstrInserter must see the end of the spill. AsmPrinter lowers
+      // Restore to SameValue for ROG after block layout has been reconciled.
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::createRestore(nullptr, DwarfFP),
+               MachineInstr::FrameDestroy);
+    }
   }
 
   BuildMI(allocMBB, DL, TII.get(X86::JMP_1))

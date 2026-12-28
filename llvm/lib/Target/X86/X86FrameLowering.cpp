@@ -3759,7 +3759,7 @@ void X86FrameLowering::adjustForROGPrologue(
   if (!MF.shouldEmitStackCheckROG() || !MFI.needsSplitStackProlog())
     return;
 
-  const uint64_t StackSize = MFI.getStackSize();
+  uint64_t StackSize = MFI.getStackSize();
   MachineBasicBlock *allocMBB = MF.CreateMachineBasicBlock();
   MachineBasicBlock *checkMBB = MF.CreateMachineBasicBlock();
 
@@ -3773,9 +3773,8 @@ void X86FrameLowering::adjustForROGPrologue(
 
   // Every caller links a frame. Only GC functions emit entry maps.
   const bool ReuseFP = moveROGEntryFP(*entryMBB, *checkMBB, STI);
-  // Keep the red-zone threshold based on the full frame, but RSP already
-  // accounts for the saved RBP when the entry link precedes the check.
-  const uint64_t Remaining = StackSize - (ReuseFP ? SlotSize : 0);
+  // Use the full frame size on both paths. An early RBP push leaves one
+  // extra word of headroom in the requested stack space.
 
   // When the frame size is less than the red-zone we just compare the stack
   // boundary directly to the value of the stack pointer.
@@ -3784,7 +3783,7 @@ void X86FrameLowering::adjustForROGPrologue(
       .addUse(X86::RSP)
       .addImm(1)
       .addReg(0)
-      .addImm(-Remaining)
+      .addImm(-StackSize)
       .addReg(0);
   }
 
@@ -3824,14 +3823,12 @@ void X86FrameLowering::adjustForROGPrologue(
     .addMBB(allocMBB)
     .addImm(X86::COND_BE);
 
-  if (ReuseFP && Remaining == 0) {
-    BuildMI(allocMBB, DL, TII.get(X86::MOV64rr), X86::R11).addReg(X86::RSP);
-  } else if (StackSize < kROGStackRedZoneSize) {
+  if (StackSize < kROGStackRedZoneSize) {
     BuildMI(allocMBB, DL, TII.get(X86::LEA64r), X86::R11)
       .addUse(X86::RSP)
       .addImm(1)
       .addReg(0)
-      .addImm(-Remaining)
+      .addImm(-StackSize)
       .addReg(0);
   } else {
     allocMBB->addLiveIn(X86::R11);

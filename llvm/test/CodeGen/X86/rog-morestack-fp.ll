@@ -19,7 +19,7 @@ define rogcc void @probe(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g,
 ; CHECK:       retq
 ; CHECK:       [[GROW]]:
 ; CHECK-NEXT:  .cfi_def_cfa %rbp, 16
-; CHECK-NEXT:  movq %rsp, %r11
+; CHECK-NEXT:  leaq -8(%rsp), %r11
 ; SMALL-NEXT:  callq rog_morestack_abi{{$}}
 ; LARGE-NEXT:  movq %r11, %xmm8
 ; LARGE-NEXT:  movabsq $rog_morestack_abi_large, %r11
@@ -56,14 +56,14 @@ catch:
   ret void
 }
 
-; Check the full frame before allocating locals. RSP already includes the
-; saved RBP, so the guard and the body must both subtract exactly 4096.
+; The guard uses the full frame size including RBP. The body allocates
+; only the 4096 bytes of locals.
 declare void @touch(ptr)
 define rogcc void @big() uwtable "rog-stack-check" "frame-pointer"="all" gc "statepoint-example" {
 ; CHECK-LABEL: big:
 ; CHECK:       pushq %rbp
 ; CHECK:       movq %rsp, %rbp
-; CHECK:       leaq -4096(%rsp), %r11
+; CHECK:       leaq -4104(%rsp), %r11
 ; CHECK-NEXT:  cmpq %fs:-16, %r11
 ; CHECK-NEXT:  jbe [[BIGGROW:.LBB[0-9_]+]]
 ; CHECK-NEXT:  [[BIGBODY:.LBB[0-9_]+]]:

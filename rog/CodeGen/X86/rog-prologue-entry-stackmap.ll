@@ -26,7 +26,7 @@ define rogcc ptr @grow_with_stack_args(
 ; CHECK:       [[GROW]]:
 ; CHECK-NEXT:    .cfi_def_cfa %rbp, 16
 ; CHECK-NEXT:    .cfi_same_value %rbx
-; CHECK-NEXT:    leaq -32(%rsp), %r11
+; CHECK-NEXT:    leaq -40(%rsp), %r11
 ; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movq %r11, %xmm8
 ; LARGE-NEXT:    movabsq $rog_morestack_abi_large, %r11
@@ -70,7 +70,7 @@ entry:
 ; CHECK:         movq %rsp, %rbp
 ; CHECK-NEXT:    .cfi_def_cfa_register %rbp
 ; CHECK-NEXT:    cmpq %fs:-16, %rsp
-; CHECK:         movq %rsp, %r11
+; CHECK:         leaq -8(%rsp), %r11
 ; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movabsq $rog_morestack_abi_large, %r11
 

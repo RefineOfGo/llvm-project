@@ -3777,7 +3777,11 @@ void X86FrameLowering::adjustForROGPrologue(
   // when shrink wrapping moves the rest of the prologue to other blocks.
   const auto &SavePoints = MFI.getSavePoints();
   const bool EntryPrologue = SavePoints.empty() || SavePoints.contains(entryMBB);
-  const bool ReuseFP = MFI.isSplitFPPrologue() || (EntryPrologue && hasFP(MF));
+  // Argument rebasing aligns RSP and copies the return address before PUSH RBP.
+  // Keep that sequence intact and link a temporary frame on the growth edge.
+  const bool RebaseArgs = MF.getInfo<X86MachineFunctionInfo>()->getStackPtrSaveMI();
+  const bool ReuseFP =
+      MFI.isSplitFPPrologue() || (EntryPrologue && hasFP(MF) && !RebaseArgs);
   const bool EmitCFI = needsDwarfCFI(MF);
   if (ReuseFP)
     moveROGEntryFP(*entryMBB, *checkMBB, STI, EmitCFI);
@@ -3829,6 +3833,19 @@ void X86FrameLowering::adjustForROGPrologue(
     .addMBB(allocMBB)
     .addImm(X86::COND_BE);
 
+  const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
+  if (RebaseArgs && EmitCFI) {
+    // CFIInstrInserter cannot track the rebased prologue's DW_CFA_expression
+    // rules. The growth block runs before any of these registers are saved.
+    auto Restore = [&](unsigned Reg) {
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::createRestore(nullptr, Reg));
+    };
+    Restore(DwarfFP);
+    for (const auto &CSI : MFI.getCalleeSavedInfo())
+      Restore(TRI->getDwarfRegNum(CSI.getReg(), true));
+  }
+
   if (StackSize < kROGStackRedZoneSize) {
     BuildMI(allocMBB, DL, TII.get(X86::LEA64r), X86::R11)
       .addUse(X86::RSP)
@@ -3842,7 +3859,6 @@ void X86FrameLowering::adjustForROGPrologue(
   allocMBB->addLiveIn(X86::RBP);
   allocMBB->sortUniqueLiveIns();
 
-  const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
   if (!ReuseFP) {
     BuildMI(allocMBB, DL, TII.get(X86::PUSH64r)).addReg(X86::RBP);
     if (EmitCFI) {

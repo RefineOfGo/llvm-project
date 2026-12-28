@@ -89,7 +89,7 @@ define rogcc void @rog_spill() uwtable "rog-stack-check" "frame-pointer"="all" {
 ; FRAME:       DW_CFA_offset: R15 -24
 ; FRAME:       DW_CFA_same_value: R15
 ; FRAME:       CFA=RBP+16: {{.*}}R15=[CFA-24]
-; FRAME:       CFA=RSP+8: {{.*}}RBP=same{{.*}}R15=same
+; FRAME:       CFA=RBP+16: {{.*}}RBP=[CFA-16]{{.*}}R15=same
   call void asm sideeffect "", "~{r15}"()
   ret void
 }

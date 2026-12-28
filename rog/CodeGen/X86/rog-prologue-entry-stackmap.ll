@@ -27,9 +27,9 @@ define rogcc ptr @grow_with_stack_args(
 ; CHECK-NEXT:    .cfi_def_cfa %rbp, 16
 ; CHECK-NEXT:    .cfi_same_value %rbx
 ; CHECK-NEXT:    leaq -32(%rsp), %r11
-; SMALL:         callq rog_morestack_abi_fp
+; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movq %r11, %xmm8
-; LARGE-NEXT:    movabsq $rog_morestack_abi_fp_large, %r11
+; LARGE-NEXT:    movabsq $rog_morestack_abi_large, %r11
 ; LARGE-NEXT:    callq *%r11
 ; CHECK-NEXT:  .Ltmp[[PE:[0-9]+]]:
 ; CHECK-NEXT:    jmp [[BODY]]
@@ -49,9 +49,9 @@ entry:
 ; trusting toolchain provenance.
 define rogcc ptr @grow_reg_only(ptr %a0, ptr %a1) #0 gc "statepoint-example" {
 ; CHECK-LABEL: grow_reg_only:
-; SMALL:         callq rog_morestack_abi_fp
+; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movq %r11, %xmm8
-; LARGE-NEXT:    movabsq $rog_morestack_abi_fp_large, %r11
+; LARGE-NEXT:    movabsq $rog_morestack_abi_large, %r11
 ; LARGE-NEXT:    callq *%r11
 ; CHECK-NEXT:  .Ltmp[[PE2:[0-9]+]]:
 entry:
@@ -66,11 +66,28 @@ entry:
 }
 
 ; CHECK-LABEL: grow_no_gc:
-; CHECK-NOT:     pushq %rbp
-; CHECK:         cmpq %fs:-16, %rsp
 ; CHECK:         pushq %rbp
+; CHECK:         movq %rsp, %rbp
+; CHECK-NEXT:    .cfi_def_cfa_register %rbp
+; CHECK-NEXT:    cmpq %fs:-16, %rsp
+; CHECK:         movq %rsp, %r11
 ; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movabsq $rog_morestack_abi_large, %r11
+
+; A Rust function without an entry frame links RBP only on the growth edge.
+; CHECK-LABEL: grow_no_gc_frameless:
+; CHECK-NOT:     pushq %rbp
+; CHECK:         cmpq %fs:-16, %rsp
+; CHECK-NEXT:    jbe [[SLOW:.LBB[0-9_]+]]
+; CHECK:         [[SLOW]]:
+; CHECK:         pushq %rbp
+; CHECK:         movq %rsp, %rbp
+; SMALL-NEXT:    callq rog_morestack_abi{{$}}
+; LARGE:         movabsq $rog_morestack_abi_large, %r11
+; LARGE-NEXT:    callq *%r11
+; CHECK-NEXT:    popq %rbp
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
+; CHECK-NEXT:    .cfi_restore %rbp
 
 ; The per-function compact blobs follow the function bodies. Version 0x55;
 ; the Direct arg-area slot is (kind 2, reserved 0, DWARF reg 7 = RSP,
@@ -119,6 +136,11 @@ entry:
   %mem = alloca [64 x i8]
   call void asm sideeffect "", "r"(ptr %mem)
   ret ptr null
+}
+
+define void @grow_no_gc_frameless(ptr %p) uwtable "rog-stack-check" "frame-pointer"="none" {
+  call void @use(ptr %p)
+  ret void
 }
 
 attributes #0 = { "rog-stack-check" "frame-pointer"="all" }

@@ -3771,10 +3771,8 @@ void X86FrameLowering::adjustForROGPrologue(
   MF.push_back(allocMBB);
   MF.push_front(checkMBB);
 
-  // Rust host programs use a sysroot stub with the original entry ABI.
-  const bool LinkFP = MF.getFunction().hasGC();
-  const bool ReuseFP = LinkFP && moveROGEntryFP(*entryMBB, *checkMBB, STI);
-  const bool NeedsTempFP = LinkFP && !ReuseFP;
+  // Every caller links a frame. Only GC functions emit entry maps.
+  const bool ReuseFP = moveROGEntryFP(*entryMBB, *checkMBB, STI);
   // Keep the red-zone threshold based on the full frame, but RSP already
   // accounts for the saved RBP when the entry link precedes the check.
   const uint64_t Remaining = StackSize - (ReuseFP ? SlotSize : 0);
@@ -3840,13 +3838,13 @@ void X86FrameLowering::adjustForROGPrologue(
     allocMBB->sortUniqueLiveIns();
   }
 
-  if (LinkFP && !allocMBB->isLiveIn(X86::RBP)) {
+  if (!allocMBB->isLiveIn(X86::RBP)) {
     allocMBB->addLiveIn(X86::RBP);
     allocMBB->sortUniqueLiveIns();
   }
-  const bool EmitCFI = NeedsTempFP && needsDwarfCFI(MF);
+  const bool EmitCFI = !ReuseFP && needsDwarfCFI(MF);
   const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
-  if (NeedsTempFP) {
+  if (!ReuseFP) {
     BuildMI(allocMBB, DL, TII.get(X86::PUSH64r)).addReg(X86::RBP);
     if (EmitCFI) {
       BuildCFI(*allocMBB, allocMBB->end(), DL,
@@ -3869,20 +3867,19 @@ void X86FrameLowering::adjustForROGPrologue(
     BuildMI(allocMBB, DL, TII.get(X86::MOV64toPQIrr), X86::XMM8)
         .addReg(X86::R11, RegState::Kill);
     BuildMI(allocMBB, DL, TII.get(X86::MOV64ri), X86::R11)
-        .addExternalSymbol(LinkFP ? "rog_morestack_abi_fp_large"
-                                  : kROGStackCheckFnLarge);
+        .addExternalSymbol(kROGStackCheckFnLarge);
     BuildMI(allocMBB, DL, TII.get(X86::CALL64r))
         .addReg(X86::R11, RegState::Kill)
         .addUse(X86::XMM8, RegState::ImplicitKill);
   } else {
     BuildMI(allocMBB, DL, TII.get(X86::CALL64pcrel32))
         .addUse(X86::R11, RegState::ImplicitKill)
-        .addExternalSymbol(LinkFP ? "rog_morestack_abi_fp" : kROGStackCheckFn);
+        .addExternalSymbol(kROGStackCheckFn);
   }
 
   // Both paths have only a frame link at the growth call. Its return PC
   // identifies the incoming stack arguments even when the body is realigned.
-  if (LinkFP) {
+  if (MF.getFunction().hasGC()) {
     MachineInstrBuilder StackMapMIB =
         BuildMI(allocMBB, DL, TII.get(TargetOpcode::STACKMAP))
             .addImm(kROGPrologueEntryStackMapID)
@@ -3896,7 +3893,7 @@ void X86FrameLowering::adjustForROGPrologue(
           .addImm(ArgBytes); // Size annotation, folded into the Direct slot.
   }
 
-  if (NeedsTempFP) {
+  if (!ReuseFP) {
     BuildMI(allocMBB, DL, TII.get(X86::POP64r), X86::RBP);
     if (EmitCFI) {
       BuildCFI(*allocMBB, allocMBB->end(), DL,

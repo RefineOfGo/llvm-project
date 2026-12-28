@@ -20,9 +20,9 @@ define rogcc void @probe(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g,
 ; CHECK:       [[GROW]]:
 ; CHECK-NEXT:  .cfi_def_cfa %rbp, 16
 ; CHECK-NEXT:  movq %rsp, %r11
-; SMALL-NEXT:  callq rog_morestack_abi_fp
+; SMALL-NEXT:  callq rog_morestack_abi{{$}}
 ; LARGE-NEXT:  movq %r11, %xmm8
-; LARGE-NEXT:  movabsq $rog_morestack_abi_fp_large, %r11
+; LARGE-NEXT:  movabsq $rog_morestack_abi_large, %r11
 ; LARGE-NEXT:  callq *%r11
 ; CHECK-NEXT:  [[PC:.Ltmp[0-9]+]]:
 ; CHECK-NEXT:  jmp [[BODY]]
@@ -41,7 +41,7 @@ define rogcc void @test_eh() uwtable "rog-stack-check" "frame-pointer"="all" gc 
 ; CHECK-NEXT:  cmpq %fs:-16, %rsp
 ; SMALL:       callq fail
 ; LARGE:       movabsq $fail
-; CHECK:       rog_morestack_abi_fp
+; CHECK:       rog_morestack_abi
 ; CHECK-NOT:   popq %rbp
 ; CHECK-NOT:   .cfi_same_value %rbp
 ; SMALL:       callq recover
@@ -70,9 +70,9 @@ define rogcc void @big() uwtable "rog-stack-check" "frame-pointer"="all" gc "sta
 ; CHECK-NEXT:  subq $4096, %rsp
 ; CHECK:       [[BIGGROW]]:
 ; CHECK-NEXT:  .cfi_def_cfa %rbp, 16
-; SMALL-NEXT:  callq rog_morestack_abi_fp
+; SMALL-NEXT:  callq rog_morestack_abi{{$}}
 ; LARGE-NEXT:  movq %r11, %xmm8
-; LARGE-NEXT:  movabsq $rog_morestack_abi_fp_large, %r11
+; LARGE-NEXT:  movabsq $rog_morestack_abi_large, %r11
 ; LARGE-NEXT:  callq *%r11
 ; CHECK-NEXT:  .Ltmp{{[0-9]+}}:
 ; CHECK-NEXT:  jmp [[BIGBODY]]
@@ -93,7 +93,7 @@ define rogcc void @frameless() uwtable "rog-stack-check" "frame-pointer"="none" 
 ; CHECK-NEXT:  .cfi_def_cfa_offset 16
 ; CHECK-NEXT:  .cfi_offset %rbp, -16
 ; CHECK-NEXT:  movq %rsp, %rbp
-; CHECK:       rog_morestack_abi_fp
+; CHECK:       rog_morestack_abi
 ; CHECK:       popq %rbp
 ; CHECK-NEXT:  .cfi_def_cfa_offset 8
 ; CHECK-NEXT:  .cfi_same_value %rbp

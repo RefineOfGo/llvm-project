@@ -3705,6 +3705,38 @@ void X86FrameLowering::adjustForSegmentedStacks(
 #endif
 }
 
+// PEI emitted an entry frame. Move just the link and its unwind rules,
+// leaving spills, realignment and local allocation behind the check.
+static void moveROGEntryFP(MachineBasicBlock &Entry, MachineBasicBlock &Check,
+                           const X86Subtarget &ST, bool EmitCFI) {
+  auto I = Entry.begin();
+  auto Take = [&](unsigned Opcode) -> const MachineInstr & {
+    if (I == Entry.end() || !I->getFlag(MachineInstr::FrameSetup) ||
+        I->getOpcode() != Opcode)
+      report_fatal_error("Unexpected ROG frame setup in " +
+                         Entry.getParent()->getName());
+    return *I++;
+  };
+
+  const auto &Push = Take(getPUSHOpcode(ST));
+  if (EmitCFI) {
+    Take(TargetOpcode::CFI_INSTRUCTION);
+    Take(TargetOpcode::CFI_INSTRUCTION);
+  }
+  const auto &Mov = Take(X86::MOV64rr);
+  if (Push.getOperand(0).getReg() != X86::RBP ||
+      Mov.getOperand(0).getReg() != X86::RBP ||
+      Mov.getOperand(1).getReg() != X86::RSP)
+    report_fatal_error("Unexpected ROG frame registers in " +
+                       Entry.getParent()->getName());
+  if (EmitCFI)
+    Take(TargetOpcode::CFI_INSTRUCTION);
+
+  Check.splice(Check.end(), &Entry, Entry.begin(), I);
+  Entry.addLiveIn(X86::RBP);
+  Entry.sortUniqueLiveIns();
+}
+
 void X86FrameLowering::adjustForROGPrologue(
     MachineFunction &MF, MachineBasicBlock &PrologueMBB) const {
   // ROG stack checks stay at function entry. Shrink wrapping may still move the
@@ -3741,8 +3773,17 @@ void X86FrameLowering::adjustForROGPrologue(
   MF.push_back(allocMBB);
   MF.push_front(checkMBB);
 
-  // When the frame size is less than the red-zone we just compare the stack
-  // boundary directly to the value of the stack pointer.
+  // Mirror PEI's prologue placement. Split FP keeps the link at entry even
+  // when shrink wrapping moves the rest of the prologue to other blocks.
+  const auto &SavePoints = MFI.getSavePoints();
+  const bool EntryPrologue = SavePoints.empty() || SavePoints.contains(entryMBB);
+  const bool ReuseFP = MFI.isSplitFPPrologue() || (EntryPrologue && hasFP(MF));
+  const bool EmitCFI = needsDwarfCFI(MF);
+  if (ReuseFP)
+    moveROGEntryFP(*entryMBB, *checkMBB, STI, EmitCFI);
+
+  // Use the full frame size on both paths. An early RBP push leaves one
+  // extra word of headroom in the requested stack space.
   if (StackSize >= kROGStackRedZoneSize) {
     BuildMI(checkMBB, DL, TII.get(X86::LEA64r), X86::R11)
       .addUse(X86::RSP)
@@ -3797,7 +3838,23 @@ void X86FrameLowering::adjustForROGPrologue(
       .addReg(0);
   } else {
     allocMBB->addLiveIn(X86::R11);
-    allocMBB->sortUniqueLiveIns();
+  }
+  allocMBB->addLiveIn(X86::RBP);
+  allocMBB->sortUniqueLiveIns();
+
+  const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
+  if (!ReuseFP) {
+    BuildMI(allocMBB, DL, TII.get(X86::PUSH64r)).addReg(X86::RBP);
+    if (EmitCFI) {
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::cfiDefCfaOffset(nullptr, 2 * SlotSize),
+               MachineInstr::FrameSetup);
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::createOffset(nullptr, DwarfFP,
+                                              -2 * int(SlotSize)),
+               MachineInstr::FrameSetup);
+    }
+    BuildMI(allocMBB, DL, TII.get(X86::MOV64rr), X86::RBP).addReg(X86::RSP);
   }
 
   if (MF.getTarget().getCodeModel() == CodeModel::Large) {
@@ -3819,34 +3876,8 @@ void X86FrameLowering::adjustForROGPrologue(
         .addExternalSymbol(kROGStackCheckFn);
   }
 
-  // ROG precise GC: a stackmap record at the stack-growth call's return
-  // point. The frame-pointer chain drops this function's caller at that call
-  // (no RBP link exists yet), and the GC's frame walk recovers the caller
-  // from the return address at [entry_rsp]; this record is the walk's
-  // positive identification of the shape, and its Direct location describes
-  // THIS function's incoming stack-argument area
-  // [entry_rsp + 8, entry_rsp + 8 + args) -- the one span of the combined
-  // region no other record describes (the function is stopped at its entry,
-  // where it has no safepoint records, and the caller's record deliberately
-  // omits handed-off outgoing arguments). Not one instruction of the check
-  // sequence moves RSP, so RSP at this call IS the entry RSP and the record
-  // needs no frame geometry: the runtime evaluates it at the recovered entry
-  // RSP (see scan_morestack_frame in the runtime). Emitted for every
-  // GC-managed ("rog" strategy) function, argument area or not: an empty
-  // record still says "no stack arguments" and self-describes the object as
-  // built by a toolchain that emits argument records, which is what lets the
-  // walk drop the combined region's conservative scan without trusting
-  // toolchain provenance.
-  //
-  // Functions WITHOUT a GC strategy (the Rust runtime and std built by
-  // ROG's rustc, which carry the same stack check) get no record: the GC
-  // walk never consumes stack maps for Rust frames (it identifies their
-  // stack-growth callsites by instruction bytes and scans conservatively),
-  // and emitting one would materialize an .llvm_stackmaps section with an
-  // 8-byte absolute relocation to the function symbol -- which rust-lld
-  // rejects for preemptible symbols when linking libstd as a PIC dylib
-  // (R_X86_64_64 in a read-only section; ROG's own link uses -z notext and
-  // never hits this).
+  // Both paths have only a frame link at the growth call. Its return PC
+  // identifies the incoming stack arguments even when the body is realigned.
   if (MF.getFunction().hasGC()) {
     MachineInstrBuilder StackMapMIB =
         BuildMI(allocMBB, DL, TII.get(TargetOpcode::STACKMAP))
@@ -3856,9 +3887,23 @@ void X86FrameLowering::adjustForROGPrologue(
             MF.getInfo<X86MachineFunctionInfo>()->getArgumentStackSize())
       StackMapMIB.addImm(StackMaps::DirectMemRefOp)
           .addReg(X86::RSP)
-          .addImm(SlotSize) // Skip the return-address slot.
+          .addImm(2 * SlotSize) // Saved RBP and return address.
           .addImm(StackMaps::ConstantOp)
           .addImm(ArgBytes); // Size annotation, folded into the Direct slot.
+  }
+
+  if (!ReuseFP) {
+    BuildMI(allocMBB, DL, TII.get(X86::POP64r), X86::RBP);
+    if (EmitCFI) {
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::cfiDefCfaOffset(nullptr, SlotSize),
+               MachineInstr::FrameDestroy);
+      // CFIInstrInserter must see the end of the spill. AsmPrinter lowers
+      // Restore to SameValue for ROG after block layout has been reconciled.
+      BuildCFI(*allocMBB, allocMBB->end(), DL,
+               MCCFIInstruction::createRestore(nullptr, DwarfFP),
+               MachineInstr::FrameDestroy);
+    }
   }
 
   BuildMI(allocMBB, DL, TII.get(X86::JMP_1))

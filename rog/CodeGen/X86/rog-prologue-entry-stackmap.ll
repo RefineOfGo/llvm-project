@@ -1,13 +1,9 @@
 ; RUN: llc -O3 -verify-machineinstrs < %s | FileCheck %s --check-prefixes=CHECK,SMALL
 ; RUN: llc -O3 -verify-machineinstrs -code-model=large < %s | FileCheck %s --check-prefixes=CHECK,LARGE
 
-; A "rog-stack-check" function calls rog_morestack_abi BEFORE it establishes
-; RBP, so the GC's frame-pointer walk drops this function's caller at that
-; call. adjustForROGPrologue emits a prologue-entry stackmap record (ID bit
-; 62 -> compact-record flag bit 0) at the call's return
-; point; its only location is a Direct describing the incoming
-; stack-argument area [entry_rsp + 8, entry_rsp + 8 + args), and the set is
-; empty when the function takes no stack arguments.
+; GC functions reuse the entry frame link when available. The entry
+; record describes arguments above saved RBP and the return address. The
+; caller is now visible through the ordinary FP chain.
 
 target triple = "x86_64-unknown-linux-gnu"
 
@@ -15,18 +11,28 @@ declare rogcc void @bar()
 declare void @use(ptr)
 declare token @llvm.experimental.gc.statepoint.p0(i64, i32, ptr, i32, i32, ...)
 
-; Eight pointer arguments fill ROG's GPR argument registers; %s0 and %s1
-; land in incoming fixed stack slots (16 bytes of stack arguments).
+; Seven arguments fit in GPRs. %a7, %s0 and %s1 occupy 24 stack bytes.
 define rogcc ptr @grow_with_stack_args(
     ptr %a0, ptr %a1, ptr %a2, ptr %a3,
     ptr %a4, ptr %a5, ptr %a6, ptr %a7,
     ptr %s0, ptr %s1) #0 gc "statepoint-example" {
 ; CHECK-LABEL: grow_with_stack_args:
-; SMALL:         callq rog_morestack_abi
+; CHECK:         movq %rsp, %rbp
+; CHECK-NEXT:    .cfi_def_cfa_register %rbp
+; CHECK-NEXT:    cmpq %fs:-16, %rsp
+; CHECK-NEXT:    jbe [[GROW:.LBB[0-9_]+]]
+; CHECK-NEXT:  [[BODY:.LBB[0-9_]+]]:
+; CHECK-NEXT:    pushq %rbx
+; CHECK:       [[GROW]]:
+; CHECK-NEXT:    .cfi_def_cfa %rbp, 16
+; CHECK-NEXT:    .cfi_same_value %rbx
+; CHECK-NEXT:    leaq -40(%rsp), %r11
+; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movq %r11, %xmm8
 ; LARGE-NEXT:    movabsq $rog_morestack_abi_large, %r11
 ; LARGE-NEXT:    callq *%r11
 ; CHECK-NEXT:  .Ltmp[[PE:[0-9]+]]:
+; CHECK-NEXT:    jmp [[BODY]]
 entry:
   %object = alloca [2 x ptr], align 8, !rog.stackobj !0
   call void @use(ptr %object)
@@ -43,7 +49,7 @@ entry:
 ; trusting toolchain provenance.
 define rogcc ptr @grow_reg_only(ptr %a0, ptr %a1) #0 gc "statepoint-example" {
 ; CHECK-LABEL: grow_reg_only:
-; SMALL:         callq rog_morestack_abi
+; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movq %r11, %xmm8
 ; LARGE-NEXT:    movabsq $rog_morestack_abi_large, %r11
 ; LARGE-NEXT:    callq *%r11
@@ -59,16 +65,47 @@ entry:
   ret ptr %a1
 }
 
+; CHECK-LABEL: grow_no_gc:
+; CHECK:         pushq %rbp
+; CHECK:         movq %rsp, %rbp
+; CHECK-NEXT:    .cfi_def_cfa_register %rbp
+; CHECK-NEXT:    cmpq %fs:-16, %rsp
+; CHECK:         leaq -8(%rsp), %r11
+; SMALL:         callq rog_morestack_abi{{$}}
+; LARGE:         movabsq $rog_morestack_abi_large, %r11
+
+; Saving RBP as a callee-saved register does not establish an entry FP.
+; CHECK-LABEL: grow_no_gc_frameless:
+; CHECK-NOT:     pushq %rbp
+; CHECK:         cmpq %fs:-16, %rsp
+; CHECK-NEXT:    jbe [[SLOW:.LBB[0-9_]+]]
+; CHECK:         pushq %rbp
+; CHECK-NOT:     movq %rsp, %rbp
+; CHECK:         popq %rbp
+; CHECK:         [[SLOW]]:
+; CHECK:         pushq %rbp
+; CHECK:         movq %rsp, %rbp
+; SMALL-NEXT:    callq rog_morestack_abi{{$}}
+; LARGE:         movabsq $rog_morestack_abi_large, %r11
+; LARGE-NEXT:    callq *%r11
+; CHECK-NEXT:    popq %rbp
+; CHECK-NEXT:    .cfi_def_cfa_offset 8
+; CHECK-NEXT:    .cfi_restore %rbp
+
 ; The per-function compact blobs follow the function bodies. Version 0x55;
 ; the Direct arg-area slot is (kind 2, reserved 0, DWARF reg 7 = RSP,
-; offset 8, size 16); the record at the morestack return point carries
+; offset 16, size 24); the record at the morestack return point carries
 ; separate root/object indices followed by prologue flag 1. Body records
 ; select the nonempty function object set; entry records must select empty
 ; because RBP/RSP do not yet describe the body frame at rog_morestack_abi.
 ; CHECK:         .section .llvm_stackmaps,"ao",@progbits,grow_with_stack_args
 ; CHECK:         .byte 85
-; CHECK:         .long 8
+; CHECK:         .byte 3
+; CHECK:         .byte 2
+; CHECK-NEXT:    .byte 0
+; CHECK-NEXT:    .short 7
 ; CHECK-NEXT:    .long 16
+; CHECK-NEXT:    .long 24
 ; CHECK:         .long {{.*}}-grow_with_stack_args
 ; CHECK-NEXT:    .long {{[0-9]+}}
 ; CHECK-NEXT:    .long 1
@@ -102,6 +139,12 @@ entry:
   %mem = alloca [64 x i8]
   call void asm sideeffect "", "r"(ptr %mem)
   ret ptr null
+}
+
+define void @grow_no_gc_frameless(ptr %p) uwtable "rog-stack-check" "frame-pointer"="none" {
+  call void asm sideeffect "", "~{rbp}"()
+  call void @use(ptr %p)
+  ret void
 }
 
 attributes #0 = { "rog-stack-check" "frame-pointer"="all" }

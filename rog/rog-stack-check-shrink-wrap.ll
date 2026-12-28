@@ -24,8 +24,12 @@ define rogcc i64 @swcase(i64 %x) nounwind "rog-stack-check" "frame-pointer"="all
 ; CHECK-NEXT:    retq
 ; CHECK-NEXT:  .LBB0_[[MORESTACK]]:
 ; CHECK-NEXT:    leaq -520(%rsp), %r11
-; CHECK-NEXT:    callq rog_morestack_abi
-; CHECK:         testq %rax, %rax
+; CHECK-NEXT:    pushq %rbp
+; CHECK-NEXT:    movq %rsp, %rbp
+; CHECK-NEXT:    callq rog_morestack_abi{{$}}
+; CHECK-NEXT:  .Ltmp{{[0-9]+}}:
+; CHECK-NEXT:    popq %rbp
+; CHECK-NEXT:    testq %rax, %rax
 ; CHECK-NEXT:    jne .LBB0_[[COLD]]
 ; CHECK-NEXT:  .LBB0_[[FAST]]: # %fast
 ; CHECK-NEXT:    movl $7, %eax

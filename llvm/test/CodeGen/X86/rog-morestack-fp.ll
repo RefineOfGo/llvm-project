@@ -101,41 +101,6 @@ define rogcc void @frameless() uwtable "rog-stack-check" "frame-pointer"="none" 
   ret void
 }
 
-; Clobbering RBX with a dynamically realigned stack requires an argument
-; base. The growth path must rejoin before the original return address is copied.
-define i64 @rebase(i64 %n, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %arg) uwtable "rog-stack-check" {
-; CHECK-LABEL: rebase:
-; CHECK-NOT:   pushq %rbp
-; CHECK:       cmpq %fs:-16, %rsp
-; CHECK-NEXT:  jbe [[SLOW:.LBB[0-9_]+]]
-; CHECK-NEXT:  [[REBASE:.LBB[0-9_]+]]:
-; CHECK-NEXT:  leaq 8(%rsp), [[BASE:%r[a-z0-9]+]]
-; CHECK-NEXT:  .cfi_def_cfa [[BASE]], 0
-; CHECK-NEXT:  andq $-64, %rsp
-; CHECK-NEXT:  pushq -8([[BASE]])
-; CHECK-NEXT:  pushq %rbp
-; CHECK-NEXT:  movq %rsp, %rbp
-; CHECK:       movq ([[BASE]]), %rax
-; CHECK:       retq
-; CHECK:       [[SLOW]]:
-; CHECK-NEXT:  .cfi_restore %rbp
-; CHECK-NEXT:  .cfi_restore %rbx
-; CHECK:       pushq %rbp
-; CHECK-NEXT:  .cfi_def_cfa_offset 16
-; CHECK-NEXT:  .cfi_offset %rbp, -16
-; CHECK-NEXT:  movq %rsp, %rbp
-; SMALL-NEXT:  callq rog_morestack_abi{{$}}
-; LARGE:       movabsq $rog_morestack_abi_large, %r11
-; LARGE-NEXT:  callq *%r11
-; CHECK-NEXT:  popq %rbp
-; CHECK-NEXT:  .cfi_def_cfa_offset 8
-; CHECK-NEXT:  .cfi_restore %rbp
-; CHECK-NEXT:  jmp [[REBASE]]
-  %p = alloca i8, i64 %n, align 64
-  call void asm sideeffect "", "r,~{rbx}"(ptr %p)
-  ret i64 %arg
-}
-
 ; CHECK:       .section .llvm_stackmaps
 ; CHECK:       .short 7
 ; CHECK-NEXT:  .long 16

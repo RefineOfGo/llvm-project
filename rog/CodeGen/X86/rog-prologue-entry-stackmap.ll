@@ -1,7 +1,7 @@
 ; RUN: llc -O3 -verify-machineinstrs < %s | FileCheck %s --check-prefixes=CHECK,SMALL
 ; RUN: llc -O3 -verify-machineinstrs -code-model=large < %s | FileCheck %s --check-prefixes=CHECK,LARGE
 
-; GC functions establish a temporary frame on the growth edge. The entry
+; GC functions reuse the entry frame link when available. The entry
 ; record describes arguments above saved RBP and the return address. The
 ; caller is now visible through the ordinary FP chain.
 
@@ -17,11 +17,22 @@ define rogcc ptr @grow_with_stack_args(
     ptr %a4, ptr %a5, ptr %a6, ptr %a7,
     ptr %s0, ptr %s1) #0 gc "statepoint-example" {
 ; CHECK-LABEL: grow_with_stack_args:
+; CHECK:         movq %rsp, %rbp
+; CHECK-NEXT:    .cfi_def_cfa_register %rbp
+; CHECK-NEXT:    cmpq %fs:-16, %rsp
+; CHECK-NEXT:    jbe [[GROW:.LBB[0-9_]+]]
+; CHECK-NEXT:  [[BODY:.LBB[0-9_]+]]:
+; CHECK-NEXT:    pushq %rbx
+; CHECK:       [[GROW]]:
+; CHECK-NEXT:    .cfi_def_cfa %rbp, 16
+; CHECK-NEXT:    .cfi_same_value %rbx
+; CHECK-NEXT:    leaq -32(%rsp), %r11
 ; SMALL:         callq rog_morestack_abi_fp
 ; LARGE:         movq %r11, %xmm8
 ; LARGE-NEXT:    movabsq $rog_morestack_abi_fp_large, %r11
 ; LARGE-NEXT:    callq *%r11
 ; CHECK-NEXT:  .Ltmp[[PE:[0-9]+]]:
+; CHECK-NEXT:    jmp [[BODY]]
 entry:
   %object = alloca [2 x ptr], align 8, !rog.stackobj !0
   call void @use(ptr %object)
@@ -53,6 +64,13 @@ entry:
       [ "deopt"(ptr %a0) ]
   ret ptr %a1
 }
+
+; CHECK-LABEL: grow_no_gc:
+; CHECK-NOT:     pushq %rbp
+; CHECK:         cmpq %fs:-16, %rsp
+; CHECK:         pushq %rbp
+; SMALL:         callq rog_morestack_abi{{$}}
+; LARGE:         movabsq $rog_morestack_abi_large, %r11
 
 ; The per-function compact blobs follow the function bodies. Version 0x55;
 ; the Direct arg-area slot is (kind 2, reserved 0, DWARF reg 7 = RSP,

@@ -3705,6 +3705,36 @@ void X86FrameLowering::adjustForSegmentedStacks(
 #endif
 }
 
+// PEI has already placed the prologue. Only move an unconditional frame
+// link and its unwind rules. Leave spills, realignment and local allocation
+// behind the stack check, and keep shrink-wrapped fast returns frameless.
+static bool moveROGEntryFP(MachineBasicBlock &Entry, MachineBasicBlock &Check,
+                           const X86Subtarget &ST) {
+  auto I = Entry.begin();
+  if (I == Entry.end() || !I->getFlag(MachineInstr::FrameSetup) ||
+      I->getOpcode() != getPUSHOpcode(ST) ||
+      I->getOperand(0).getReg() != X86::RBP)
+    return false;
+  ++I;
+  while (I != Entry.end() && I->isCFIInstruction() &&
+         I->getFlag(MachineInstr::FrameSetup))
+    ++I;
+  if (I == Entry.end() || !I->getFlag(MachineInstr::FrameSetup) ||
+      I->getOpcode() != X86::MOV64rr || I->getOperand(0).getReg() != X86::RBP ||
+      I->getOperand(1).getReg() != X86::RSP)
+    return false;
+  ++I;
+  if (I != Entry.end() && I->isCFIInstruction() &&
+      I->getFlag(MachineInstr::FrameSetup))
+    ++I;
+  Check.splice(Check.end(), &Entry, Entry.begin(), I);
+  if (!Entry.isLiveIn(X86::RBP)) {
+    Entry.addLiveIn(X86::RBP);
+    Entry.sortUniqueLiveIns();
+  }
+  return true;
+}
+
 void X86FrameLowering::adjustForROGPrologue(
     MachineFunction &MF, MachineBasicBlock &PrologueMBB) const {
   // ROG stack checks stay at function entry. Shrink wrapping may still move the
@@ -3729,7 +3759,7 @@ void X86FrameLowering::adjustForROGPrologue(
   if (!MF.shouldEmitStackCheckROG() || !MFI.needsSplitStackProlog())
     return;
 
-  uint64_t StackSize = MFI.getStackSize();
+  const uint64_t StackSize = MFI.getStackSize();
   MachineBasicBlock *allocMBB = MF.CreateMachineBasicBlock();
   MachineBasicBlock *checkMBB = MF.CreateMachineBasicBlock();
 
@@ -3741,6 +3771,14 @@ void X86FrameLowering::adjustForROGPrologue(
   MF.push_back(allocMBB);
   MF.push_front(checkMBB);
 
+  // Rust host programs use a sysroot stub with the original entry ABI.
+  const bool LinkFP = MF.getFunction().hasGC();
+  const bool ReuseFP = LinkFP && moveROGEntryFP(*entryMBB, *checkMBB, STI);
+  const bool NeedsTempFP = LinkFP && !ReuseFP;
+  // Keep the red-zone threshold based on the full frame, but RSP already
+  // accounts for the saved RBP when the entry link precedes the check.
+  const uint64_t Remaining = StackSize - (ReuseFP ? SlotSize : 0);
+
   // When the frame size is less than the red-zone we just compare the stack
   // boundary directly to the value of the stack pointer.
   if (StackSize >= kROGStackRedZoneSize) {
@@ -3748,7 +3786,7 @@ void X86FrameLowering::adjustForROGPrologue(
       .addUse(X86::RSP)
       .addImm(1)
       .addReg(0)
-      .addImm(-StackSize)
+      .addImm(-Remaining)
       .addReg(0);
   }
 
@@ -3788,30 +3826,27 @@ void X86FrameLowering::adjustForROGPrologue(
     .addMBB(allocMBB)
     .addImm(X86::COND_BE);
 
-  if (StackSize < kROGStackRedZoneSize) {
+  if (ReuseFP && Remaining == 0) {
+    BuildMI(allocMBB, DL, TII.get(X86::MOV64rr), X86::R11).addReg(X86::RSP);
+  } else if (StackSize < kROGStackRedZoneSize) {
     BuildMI(allocMBB, DL, TII.get(X86::LEA64r), X86::R11)
       .addUse(X86::RSP)
       .addImm(1)
       .addReg(0)
-      .addImm(-StackSize)
+      .addImm(-Remaining)
       .addReg(0);
   } else {
     allocMBB->addLiveIn(X86::R11);
     allocMBB->sortUniqueLiveIns();
   }
 
-  // Keep the hot check and the normal (possibly shrink-wrapped) prologue
-  // unchanged. Only the growth edge needs a temporary link to the caller.
-  // Compute R11 above, while RSP still denotes the original entry SP.
-  // Rust host programs also use this backend and link a sysroot stub.
-  // Keep that ABI; the ROG runtime links the frame in its assembly entry.
-  const bool LinkFP = MF.getFunction().hasGC();
-  const bool EmitCFI = LinkFP && needsDwarfCFI(MF);
-  const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
-  if (LinkFP) {
-    if (!allocMBB->isLiveIn(X86::RBP))
-      allocMBB->addLiveIn(X86::RBP);
+  if (LinkFP && !allocMBB->isLiveIn(X86::RBP)) {
+    allocMBB->addLiveIn(X86::RBP);
     allocMBB->sortUniqueLiveIns();
+  }
+  const bool EmitCFI = NeedsTempFP && needsDwarfCFI(MF);
+  const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
+  if (NeedsTempFP) {
     BuildMI(allocMBB, DL, TII.get(X86::PUSH64r)).addReg(X86::RBP);
     if (EmitCFI) {
       BuildCFI(*allocMBB, allocMBB->end(), DL,
@@ -3845,7 +3880,7 @@ void X86FrameLowering::adjustForROGPrologue(
         .addExternalSymbol(LinkFP ? "rog_morestack_abi_fp" : kROGStackCheckFn);
   }
 
-  // The temporary frame has no locals or CSR spills. Its return PC
+  // Both paths have only a frame link at the growth call. Its return PC
   // identifies the incoming stack arguments even when the body is realigned.
   if (LinkFP) {
     MachineInstrBuilder StackMapMIB =
@@ -3859,7 +3894,9 @@ void X86FrameLowering::adjustForROGPrologue(
           .addImm(2 * SlotSize) // Saved RBP and return address.
           .addImm(StackMaps::ConstantOp)
           .addImm(ArgBytes); // Size annotation, folded into the Direct slot.
+  }
 
+  if (NeedsTempFP) {
     BuildMI(allocMBB, DL, TII.get(X86::POP64r), X86::RBP);
     if (EmitCFI) {
       BuildCFI(*allocMBB, allocMBB->end(), DL,

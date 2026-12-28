@@ -3705,34 +3705,36 @@ void X86FrameLowering::adjustForSegmentedStacks(
 #endif
 }
 
-// PEI has already placed the prologue. Only move an unconditional frame
-// link and its unwind rules. Leave spills, realignment and local allocation
-// behind the stack check, and keep shrink-wrapped fast returns frameless.
-static bool moveROGEntryFP(MachineBasicBlock &Entry, MachineBasicBlock &Check,
-                           const X86Subtarget &ST) {
+// PEI emitted an entry frame. Move just the link and its unwind rules,
+// leaving spills, realignment and local allocation behind the check.
+static void moveROGEntryFP(MachineBasicBlock &Entry, MachineBasicBlock &Check,
+                           const X86Subtarget &ST, bool EmitCFI) {
   auto I = Entry.begin();
-  if (I == Entry.end() || !I->getFlag(MachineInstr::FrameSetup) ||
-      I->getOpcode() != getPUSHOpcode(ST) ||
-      I->getOperand(0).getReg() != X86::RBP)
-    return false;
-  ++I;
-  while (I != Entry.end() && I->isCFIInstruction() &&
-         I->getFlag(MachineInstr::FrameSetup))
-    ++I;
-  if (I == Entry.end() || !I->getFlag(MachineInstr::FrameSetup) ||
-      I->getOpcode() != X86::MOV64rr || I->getOperand(0).getReg() != X86::RBP ||
-      I->getOperand(1).getReg() != X86::RSP)
-    return false;
-  ++I;
-  if (I != Entry.end() && I->isCFIInstruction() &&
-      I->getFlag(MachineInstr::FrameSetup))
-    ++I;
-  Check.splice(Check.end(), &Entry, Entry.begin(), I);
-  if (!Entry.isLiveIn(X86::RBP)) {
-    Entry.addLiveIn(X86::RBP);
-    Entry.sortUniqueLiveIns();
+  auto Take = [&](unsigned Opcode) -> const MachineInstr & {
+    if (I == Entry.end() || !I->getFlag(MachineInstr::FrameSetup) ||
+        I->getOpcode() != Opcode)
+      report_fatal_error("Unexpected ROG frame setup in " +
+                         Entry.getParent()->getName());
+    return *I++;
+  };
+
+  const auto &Push = Take(getPUSHOpcode(ST));
+  if (EmitCFI) {
+    Take(TargetOpcode::CFI_INSTRUCTION);
+    Take(TargetOpcode::CFI_INSTRUCTION);
   }
-  return true;
+  const auto &Mov = Take(X86::MOV64rr);
+  if (Push.getOperand(0).getReg() != X86::RBP ||
+      Mov.getOperand(0).getReg() != X86::RBP ||
+      Mov.getOperand(1).getReg() != X86::RSP)
+    report_fatal_error("Unexpected ROG frame registers in " +
+                       Entry.getParent()->getName());
+  if (EmitCFI)
+    Take(TargetOpcode::CFI_INSTRUCTION);
+
+  Check.splice(Check.end(), &Entry, Entry.begin(), I);
+  Entry.addLiveIn(X86::RBP);
+  Entry.sortUniqueLiveIns();
 }
 
 void X86FrameLowering::adjustForROGPrologue(
@@ -3771,13 +3773,17 @@ void X86FrameLowering::adjustForROGPrologue(
   MF.push_back(allocMBB);
   MF.push_front(checkMBB);
 
-  // Every caller links a frame. Only GC functions emit entry maps.
-  const bool ReuseFP = moveROGEntryFP(*entryMBB, *checkMBB, STI);
+  // Mirror PEI's prologue placement. Split FP keeps the link at entry even
+  // when shrink wrapping moves the rest of the prologue to other blocks.
+  const auto &SavePoints = MFI.getSavePoints();
+  const bool EntryPrologue = SavePoints.empty() || SavePoints.contains(entryMBB);
+  const bool ReuseFP = MFI.isSplitFPPrologue() || (EntryPrologue && hasFP(MF));
+  const bool EmitCFI = needsDwarfCFI(MF);
+  if (ReuseFP)
+    moveROGEntryFP(*entryMBB, *checkMBB, STI, EmitCFI);
+
   // Use the full frame size on both paths. An early RBP push leaves one
   // extra word of headroom in the requested stack space.
-
-  // When the frame size is less than the red-zone we just compare the stack
-  // boundary directly to the value of the stack pointer.
   if (StackSize >= kROGStackRedZoneSize) {
     BuildMI(checkMBB, DL, TII.get(X86::LEA64r), X86::R11)
       .addUse(X86::RSP)
@@ -3832,14 +3838,10 @@ void X86FrameLowering::adjustForROGPrologue(
       .addReg(0);
   } else {
     allocMBB->addLiveIn(X86::R11);
-    allocMBB->sortUniqueLiveIns();
   }
+  allocMBB->addLiveIn(X86::RBP);
+  allocMBB->sortUniqueLiveIns();
 
-  if (!allocMBB->isLiveIn(X86::RBP)) {
-    allocMBB->addLiveIn(X86::RBP);
-    allocMBB->sortUniqueLiveIns();
-  }
-  const bool EmitCFI = !ReuseFP && needsDwarfCFI(MF);
   const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
   if (!ReuseFP) {
     BuildMI(allocMBB, DL, TII.get(X86::PUSH64r)).addReg(X86::RBP);

@@ -74,11 +74,14 @@ entry:
 ; SMALL:         callq rog_morestack_abi{{$}}
 ; LARGE:         movabsq $rog_morestack_abi_large, %r11
 
-; A Rust function without an entry frame links RBP only on the growth edge.
+; Saving RBP as a callee-saved register does not establish an entry FP.
 ; CHECK-LABEL: grow_no_gc_frameless:
 ; CHECK-NOT:     pushq %rbp
 ; CHECK:         cmpq %fs:-16, %rsp
 ; CHECK-NEXT:    jbe [[SLOW:.LBB[0-9_]+]]
+; CHECK:         pushq %rbp
+; CHECK-NOT:     movq %rsp, %rbp
+; CHECK:         popq %rbp
 ; CHECK:         [[SLOW]]:
 ; CHECK:         pushq %rbp
 ; CHECK:         movq %rsp, %rbp
@@ -139,6 +142,7 @@ entry:
 }
 
 define void @grow_no_gc_frameless(ptr %p) uwtable "rog-stack-check" "frame-pointer"="none" {
+  call void asm sideeffect "", "~{rbp}"()
   call void @use(ptr %p)
   ret void
 }

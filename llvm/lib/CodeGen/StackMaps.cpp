@@ -1035,6 +1035,12 @@ void StackMaps::emitCompactFunctionBlob(MCStreamer &OS, const MCSymbol *FnSym,
   // annotations that normalize to the same object. This also preserves owner
   // selection order when stack coloring maps several objects to one base.
   std::vector<Object> Objects;
+  // Compact stack maps encode a physical base even in functions where
+  // frame lowering selects SP as the frame register. Use the ABI's DWARF
+  // numbers for both bases, independent of the function's prologue.
+  const bool IsArm64 = OS.getContext().getTargetTriple().isAArch64ROGLinuxGNU();
+  const unsigned FPDwarfReg = IsArm64 ? 29 : 6;
+  const unsigned SPDwarfReg = IsArm64 ? 31 : 7;
   std::vector<uint32_t> DirectObjects(Dict.size(), UINT32_MAX);
   for (const Rec &R : Recs) {
     if (!R.Precise || R.Prologue)
@@ -1050,9 +1056,10 @@ void StackMaps::emitCompactFunctionBlob(MCStreamer &OS, const MCSymbol *FnSym,
     if (DirectObjects[Index] == UINT32_MAX)
       continue;
     const Slot &S = Dict[Index];
-    if (S.Reg != 6 && S.Reg != 7)
-      report_fatal_error("ROG stack object must be RSP- or RBP-relative");
-    // The x86-64 frame bases are word aligned. Match stackmap_location's
+    if (S.Reg != FPDwarfReg && S.Reg != SPDwarfReg)
+      report_fatal_error(IsArm64 ? "ROG stack object must be SP- or FP-relative"
+                                 : "ROG stack object must be RSP- or RBP-relative");
+    // The frame bases are word aligned. Match stackmap_location's
     // inward alignment, using signed 64-bit offsets to avoid truncating an
     // i32 offset whose aligned successor is outside the i32 range.
     if (FnInfo.StackSize != UINT64_MAX && FnInfo.StackSize % 8 != 0)
@@ -1062,7 +1069,7 @@ void StackMaps::emitCompactFunctionBlob(MCStreamer &OS, const MCSymbol *FnSym,
     int64_t Bytes = std::max<uint32_t>(S.SizeFlags & ~WitnessFlag, 8);
     int64_t End = (Offset + Bytes) & ~int64_t(7);
     DirectObjects[Index] = checkedCount(Objects.size());
-    Objects.push_back({uint8_t(S.Reg == 7 ? 1 : 2),
+    Objects.push_back({uint8_t(S.Reg == SPDwarfReg ? 1 : 2),
                        checkedCount(End > Start ? (End - Start) / 8 : 0), Start,
                        S.Offset});
   }

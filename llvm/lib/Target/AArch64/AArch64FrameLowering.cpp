@@ -1620,6 +1620,11 @@ StackOffset AArch64FrameLowering::resolveFrameOffsetReference(
     // Argument access should always use the FP.
     if (isFixed) {
       UseFP = hasFP(MF);
+    } else if (isCSR && hasFP(MF) &&
+               MF.getTarget().getTargetTriple().isAArch64ROGLinuxGNU()) {
+      // StackMaps records only FP-relative callee saves. Even in a small
+      // frame where SP is closer, include every save below the FP/LR pair.
+      UseFP = true;
     } else if (isCSR && RegInfo->hasStackRealignment(MF)) {
       // References to the CSR area must use FP if we're re-aligning the stack
       // since the dynamically-sized alignment padding is between the SP/BP and

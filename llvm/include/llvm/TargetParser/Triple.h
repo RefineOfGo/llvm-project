@@ -293,7 +293,8 @@ public:
     OpenEmbedded,
     Intel,
     Meta,
-    LastVendorType = Meta
+    ROG,
+    LastVendorType = ROG
   };
   enum OSType {
     UnknownOS,
@@ -515,6 +516,14 @@ public:
 
   /// Get the parsed vendor type of this triple.
   VendorType getVendor() const { return Vendor; }
+
+  bool isROG() const { return getVendor() == ROG; }
+
+  /// The ROG frame layout and stack growth ABI are specific to this target.
+  bool isAArch64ROGLinuxGNU() const {
+    return getArch() == aarch64 && isROG() && isOSLinux() &&
+           getEnvironment() == GNU;
+  }
 
   /// Get the parsed operating system type of this triple.
   OSType getOS() const { return OS; }

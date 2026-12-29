@@ -1,0 +1,28 @@
+# RUN: llc -mtriple=x86_64 -start-before=greedy -stop-after=virtregrewriter -verify-machineinstrs %s -o - | FileCheck %s
+
+# Keep the existing load and add one GC read for each pointer spill.
+# The byte spill must not contribute a deopt operand or a memory reference.
+# CHECK-DAG: MOV8mr %stack.
+# CHECK-DAG: MOV64mr %stack.
+# CHECK-DAG: MOV64mr %stack.
+# CHECK: STATEPOINT 1, 0, 0, @collect, 2, 0, 2, 0, 2, 2, 1, 8, %stack.[[A:[0-9]+]], 0, 1, 8, %stack.[[B:[0-9]+]], 0, 2, 0, 2, 0, 2, 0, csr_64
+# CHECK-SAME: :: (load (s32) from @existing), (load (s64) from %stack.[[A]]), (load (s64) from %stack.[[B]]){{$}}
+--- |
+  @existing = external global i32
+  declare void @collect()
+  define void @mixed() gc "rog" { ret void }
+...
+---
+name: mixed
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $dil, $rsi, $rdx
+    %0:gr8 = COPY $dil
+    %1:gr64 = COPY $rsi
+    %2:gr64 = COPY $rdx
+    STATEPOINT 1, 0, 0, @collect, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, 2, 0, csr_64, implicit-def $rsp, implicit-def $ssp, implicit-def dead $rbx, implicit-def dead $rbp, implicit-def dead $r12, implicit-def dead $r13, implicit-def dead $r14, implicit-def dead $r15 :: (load (s32) from @existing)
+    MOV8mr %1, 1, $noreg, 0, $noreg, %0
+    MOV8mr %2, 1, $noreg, 0, $noreg, %0
+    RET 0
+...

@@ -683,13 +683,20 @@ public:
           continue;
         unsigned Prev = MI.getOperand(VI + 5).getImm();
         SmallVector<MachineOperand, 32> NewOps;
+        // Preserve existing memory references and batch the GC reads so we
+        // only rebuild the statepoint's memory operand list once.
+        SmallVector<MachineMemOperand *, 8> MMOs(MI.memoperands());
         for (int FI : LiveFIs) {
           NewOps.push_back(
               MachineOperand::CreateImm(StackMaps::IndirectMemRefOp));
           NewOps.push_back(MachineOperand::CreateImm(MFI.getObjectSize(FI)));
           NewOps.push_back(MachineOperand::CreateFI(FI));
           NewOps.push_back(MachineOperand::CreateImm(0));
+          MMOs.push_back(MF.getMachineMemOperand(
+              MachinePointerInfo::getFixedStack(MF, FI),
+              MachineMemOperand::MOLoad, PointerSize, MFI.getObjectAlign(FI)));
         }
+        MI.setMemRefs(MF, MMOs);
         const unsigned InsertIdx = VI + 6;
         const unsigned NumInserted = NewOps.size();
 

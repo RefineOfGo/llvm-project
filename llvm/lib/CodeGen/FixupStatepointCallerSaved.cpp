@@ -610,7 +610,7 @@ public:
 
 // ROG slot-liveness stack maps. After register assignment (LiveIntervals and
 // LiveStacks still valid, vregs not yet rewritten) record, for EVERY
-// statepoint, all spill slots whose live interval covers it. Slot liveness is
+// statepoint, live spill slots big enough for a pointer. Slot liveness is
 // ground truth maintained by the register allocator itself (spill stores and
 // reloads are explicit machine instructions), which sidesteps the whole
 // value-tracking design this pass replaced and each of its measured failure
@@ -658,6 +658,7 @@ public:
     LiveIntervals &LIS = getAnalysis<LiveIntervalsWrapperPass>().getLIS();
     LiveStacks &LSS = getAnalysis<LiveStacksWrapperLegacy>().getLS();
     MachineFrameInfo &MFI = MF.getFrameInfo();
+    const int64_t PointerSize = MF.getDataLayout().getPointerSize();
     unsigned NSlots = 0, NSPs = 0;
     bool Changed = false;
     for (MachineBasicBlock &BB : MF)
@@ -667,8 +668,12 @@ public:
         ++NSPs;
         SlotIndex S = LIS.getInstructionIndex(MI).getDeadSlot();
         SmallVector<int, 16> LiveFIs;
+        // Compact indirect roots are scanned as whole words. A narrower
+        // spill cannot hold a pointer, and reading past it can resurrect
+        // a stale pointer from a previous use of the stack memory.
         for (auto &Ent : LSS)
-          if (!MFI.isDeadObjectIndex(Ent.first) && Ent.second.liveAt(S))
+          if (!MFI.isDeadObjectIndex(Ent.first) && Ent.second.liveAt(S) &&
+              MFI.getObjectSize(Ent.first) >= PointerSize)
             LiveFIs.push_back(Ent.first);
         if (LiveFIs.empty())
           continue;

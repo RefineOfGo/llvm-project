@@ -872,6 +872,16 @@ flag to indicate to the runtime linker that the object is an interposer.
 During symbol resolution interposers are searched after the application
 but before other dependencies.
 .Pp
+.It Cm irelative-plt
+Place IRELATIVE relocations after JUMP_SLOT relocations in
+.Li .rel.plt
+or
+.Li .rela.plt .
+Use with
+.Fl z Cm now
+when local IFUNC resolvers call external functions through the PLT.
+This option does not change the binding mode.
+.Pp
 .It Cm lrodata-after-bss
 Place .lrodata after .bss.
 .Pp

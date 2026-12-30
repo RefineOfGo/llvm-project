@@ -199,6 +199,8 @@ protected:
   bool hasFPImpl(const MachineFunction &MF) const override;
 
 private:
+  uint64_t getROGStackCheckSize(const MachineFunction &MF) const;
+
   /// Returns true if a homogeneous prolog or epilog code can be emitted
   /// for the size optimization. If so, HOM_Prolog/HOM_Epilog pseudo
   /// instructions are emitted in place. When Exit block is given, this check is

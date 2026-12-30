@@ -1,8 +1,10 @@
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/Module.h"
 #include "llvm/InitializePasses.h"
 #include "llvm/Pass.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/ROGRuntimeSymbols.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
@@ -39,50 +41,33 @@ ROGStackCheckPreparing::ROGStackCheckPreparing() : ModulePass(ID) {
 }
 
 bool ROGStackCheckPreparing::runOnModule(Module &mod) {
-    bool             ok  = false;
-    Type *           i64 = Type::getInt64Ty(mod.getContext());
-    Triple           out = Triple(mod.getTargetTriple());
-    GlobalVariable * var;
-
-    /* check if any function needs stack checking */
-    for (auto &fn : mod.functions()) {
-        if (fn.hasFnAttribute(kROGStackCheckAttr)) {
-            ok = true;
-            break;
-        }
-    }
-
-    /* none, just don't insert anything */
-    if (!ok) {
+    if (!mod.getTargetTriple().isAArch64ROGLinuxGNU())
         return false;
-    }
 
-    /* only insert stack limit global for AArch64 Linux */
-    if (out.getOS() != Triple::Linux || out.getArch() != Triple::aarch64) {
+    if (llvm::none_of(mod, [](const Function &F) {
+            return F.hasFnAttribute(kROGStackCheckAttr);
+        }))
+        return false;
+
+    // Plugins share the runtime's TLS slot.
+    Type *i64 = Type::getInt64Ty(mod.getContext());
+    auto *var = mod.getNamedGlobal(kROGStackLimit);
+    if (!var) {
+        if (mod.getNamedValue(kROGStackLimit))
+            report_fatal_error("rog_stack_limit must be a global variable");
+        new GlobalVariable(mod, i64, false, GlobalValue::ExternalLinkage,
+                           nullptr, kROGStackLimit, nullptr,
+                           GlobalValue::InitialExecTLSModel);
         return true;
     }
 
-    /* create one if not exists */
-    if (!(var = mod.getNamedGlobal(kROGStackLimit))) {
-        var = new GlobalVariable(
-            mod,
-            i64,
-            false,
-            GlobalValue::LinkOnceODRLinkage,
-            ConstantInt::get(i64, 0),
-            kROGStackLimit,
-            nullptr,
-            GlobalValue::InitialExecTLSModel
-        );
-    }
-
-    /* verify the stack limit variable type */
-    assert(var->getValueType() == i64 && "Invalid type for ROG stack limit");
-    assert(var->getLinkage() == GlobalValue::LinkOnceODRLinkage && "ROG stack limit must be linkonce_odr");
-    assert(
-        (var->getThreadLocalMode() == GlobalValue::InitialExecTLSModel ||
-         var->getThreadLocalMode() == GlobalValue::LocalExecTLSModel) &&
-        "ROG stack limit must be thread_local(initialexec/localexec)"
-    );
-    return true;
+    if (!var->isDeclaration() || !var->hasExternalLinkage())
+        report_fatal_error("rog_stack_limit must be a strong external declaration");
+    if (var->getValueType() != i64)
+        report_fatal_error("rog_stack_limit must have type i64");
+    const auto Model = var->getThreadLocalMode();
+    if (Model != GlobalValue::InitialExecTLSModel &&
+        Model != GlobalValue::LocalExecTLSModel)
+        report_fatal_error("rog_stack_limit requires initialexec or localexec TLS");
+    return false;
 }

@@ -1598,6 +1598,10 @@ bool AArch64InstrInfo::isSchedulingBoundary(const MachineInstr &MI,
     return true;
 
   switch (MI.getOpcode()) {
+  case AArch64::ROG_STACK_CHECK:
+    // The late morestack call preserves incoming arguments, but may clobber
+    // temporaries computed by body instructions hoisted above the guard.
+    return true;
   case AArch64::HINT:
     // CSDB hints are scheduling barriers.
     if (MI.getOperand(0).getImm() == 0x14)
@@ -10943,6 +10947,7 @@ AArch64InstrInfo::getOutliningTypeImpl(const MachineModuleInfo &MMI,
   case AArch64::RETABSPPCi:
   case AArch64::RETABSPPCr:
   case AArch64::EMITBKEY:
+  case AArch64::ROG_STACK_CHECK:
   case AArch64::PAUTH_PROLOGUE:
   case AArch64::PAUTH_EPILOGUE:
     return outliner::InstrType::Illegal;

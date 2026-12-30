@@ -69,12 +69,11 @@ bool AArch64RegisterInfo::regNeedsCFI(MCRegister Reg,
   return true;
 }
 
-// Darwin already provides the frame layout required by both ROG conventions.
 static void checkROGCallingConv(const AArch64Subtarget &ST, CallingConv::ID CC) {
   if ((CC == CallingConv::ROG || CC == CallingConv::ROG_Cold) &&
-      !ST.isTargetDarwin() && !ST.getTargetTriple().isAArch64ROGLinuxGNU())
+      !ST.getTargetTriple().isAArch64ROGLinuxGNU())
     report_fatal_error("AArch64 ROG calling conventions require "
-                       "aarch64-rog-linux-gnu or Darwin");
+                       "aarch64-rog-linux-gnu");
 }
 
 const MCPhysReg *

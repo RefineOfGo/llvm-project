@@ -257,6 +257,7 @@ LLVMInitializeAArch64Target() {
   initializeAArch64ConditionOptimizerLegacyPass(PR);
   initializeAArch64DeadRegisterDefinitionsLegacyPass(PR);
   initializeAArch64ExpandPseudoLegacyPass(PR);
+  initializeAArch64ExpandROGStackCheckPass(PR);
   initializeAArch64LoadStoreOptLegacyPass(PR);
   initializeAArch64MIPeepholeOptLegacyPass(PR);
   initializeAArch64SIMDInstrOptLegacyPass(PR);
@@ -949,6 +950,10 @@ void AArch64PassConfig::addPreEmitPass() {
 }
 
 void AArch64PassConfig::addPostBBSections() {
+  // Keep the guard intact through block placement and outlining. The new
+  // call and branches still need hardening, relaxation and CFI fixup.
+  if (TM->getTargetTriple().isAArch64ROGLinuxGNU())
+    addPass(createAArch64ExpandROGStackCheckPass());
   addPass(createAArch64SLSHardeningLegacyPass());
   addPass(createAArch64PointerAuthPass());
   if (EnableBranchTargets)

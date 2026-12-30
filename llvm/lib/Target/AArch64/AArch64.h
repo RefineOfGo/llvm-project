@@ -55,6 +55,7 @@ FunctionPass *createAArch64ISelDag(AArch64TargetMachine &TM,
                                    CodeGenOptLevel OptLevel);
 FunctionPass *createAArch64StorePairSuppressPass();
 FunctionPass *createAArch64ExpandPseudoLegacyPass();
+FunctionPass *createAArch64ExpandROGStackCheckPass();
 FunctionPass *createAArch64SLSHardeningLegacyPass();
 FunctionPass *createAArch64SpeculationHardeningPass();
 FunctionPass *createAArch64LoadStoreOptLegacyPass();
@@ -177,6 +178,7 @@ void initializeAArch64ConditionalComparesLegacyPass(PassRegistry &);
 void initializeAArch64DAGToDAGISelLegacyPass(PassRegistry &);
 void initializeAArch64DeadRegisterDefinitionsLegacyPass(PassRegistry &);
 void initializeAArch64ExpandPseudoLegacyPass(PassRegistry &);
+void initializeAArch64ExpandROGStackCheckPass(PassRegistry &);
 void initializeAArch64LoadStoreOptLegacyPass(PassRegistry &);
 void initializeAArch64LowerHomogeneousPrologEpilogLegacyPass(PassRegistry &);
 void initializeAArch64CodeLayoutOptPass(PassRegistry &);
@@ -295,6 +297,9 @@ public:
 class AArch64ExpandPseudoPass
     : public OptionalPassInfoMixin<AArch64ExpandPseudoPass> {
 public:
+  /// Expand pseudos in a block created after the regular expansion pass.
+  static bool expandMBB(MachineBasicBlock &MBB);
+
   PreservedAnalyses run(MachineFunction &MF,
                         MachineFunctionAnalysisManager &MFAM);
 };

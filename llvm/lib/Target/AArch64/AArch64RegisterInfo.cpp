@@ -69,15 +69,24 @@ bool AArch64RegisterInfo::regNeedsCFI(MCRegister Reg,
   return true;
 }
 
+static void checkROGCallingConv(const AArch64Subtarget &ST, CallingConv::ID CC) {
+  if ((CC == CallingConv::ROG || CC == CallingConv::ROG_Cold) &&
+      !ST.getTargetTriple().isAArch64ROGLinuxGNU())
+    report_fatal_error("AArch64 ROG calling conventions require "
+                       "aarch64-rog-linux-gnu");
+}
+
 const MCPhysReg *
 AArch64RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
   assert(MF && "Invalid MachineFunction pointer.");
 
   auto &AFI = *MF->getInfo<AArch64FunctionInfo>();
   const auto &F = MF->getFunction();
-  const auto *TLI = MF->getSubtarget<AArch64Subtarget>().getTargetLowering();
-  const bool Darwin = MF->getSubtarget<AArch64Subtarget>().isTargetDarwin();
-  const bool Windows = MF->getSubtarget<AArch64Subtarget>().isTargetWindows();
+  const auto &ST = MF->getSubtarget<AArch64Subtarget>();
+  checkROGCallingConv(ST, F.getCallingConv());
+  const auto *TLI = ST.getTargetLowering();
+  const bool Darwin = ST.isTargetDarwin();
+  const bool Windows = ST.isTargetWindows();
 
   if (TLI->supportSwiftError() &&
       F.getAttributes().hasAttrSomewhere(Attribute::SwiftError)) {
@@ -88,7 +97,19 @@ AArch64RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
     return CSR_AArch64_AAPCS_SwiftError_SaveList;
   }
 
+  const bool UseDarwinSaveOrder =
+      Darwin || ST.getTargetTriple().isAArch64ROGLinuxGNU();
+  auto DarwinAAPCS = [&]() -> const MCPhysReg * {
+    return AFI.hasSVE_AAPCS(*MF) ? CSR_Darwin_AArch64_SVE_AAPCS_SaveList
+                                 : CSR_Darwin_AArch64_AAPCS_SaveList;
+  };
+
   switch (F.getCallingConv()) {
+  case CallingConv::ROG:
+    return DarwinAAPCS();
+  case CallingConv::ROG_Cold:
+    return CSR_Darwin_AArch64_Cold_SaveList;
+
   case CallingConv::GHC:
     // GHC set of callee saved regs is empty as all those regs are
     // used for passing STG regs around
@@ -99,8 +120,9 @@ AArch64RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
     return CSR_AArch64_NoneRegs_SaveList;
 
   case CallingConv::Cold:
-  case CallingConv::ROG_Cold:
-    return Darwin ? CSR_Darwin_AArch64_Cold_SaveList : CSR_AArch64_Cold_SaveList;
+    if (UseDarwinSaveOrder)
+      return CSR_Darwin_AArch64_Cold_SaveList;
+    return CSR_AArch64_Cold_SaveList;
 
   case CallingConv::AnyReg:
     return CSR_AArch64_AllRegs_SaveList;
@@ -187,9 +209,8 @@ AArch64RegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
     LLVM_FALLTHROUGH;
 
   default:
-    if (Darwin)
-      return AFI.hasSVE_AAPCS(*MF) ? CSR_Darwin_AArch64_SVE_AAPCS_SaveList
-                                   : CSR_Darwin_AArch64_AAPCS_SaveList;
+    if (UseDarwinSaveOrder)
+      return DarwinAAPCS();
     if (Windows)
       return AFI.hasSVE_AAPCS(*MF) ? CSR_Win_AArch64_SVE_AAPCS_SaveList
                                    : CSR_Win_AArch64_AAPCS_SaveList;
@@ -275,6 +296,8 @@ AArch64RegisterInfo::getDarwinCallPreservedMask(const MachineFunction &MF,
 const uint32_t *
 AArch64RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
                                           CallingConv::ID CC) const {
+  const auto &ST = MF.getSubtarget<AArch64Subtarget>();
+  checkROGCallingConv(ST, CC);
   bool SCS = MF.getFunction().hasFnAttribute(Attribute::ShadowCallStack);
   if (CC == CallingConv::GHC)
     // This is academic because all GHC calls are (supposed to be) tail calls
@@ -293,7 +316,7 @@ AArch64RegisterInfo::getCallPreservedMask(const MachineFunction &MF,
   }
 
   // All the following calling conventions are handled differently on Darwin.
-  if (MF.getSubtarget<AArch64Subtarget>().isTargetDarwin()) {
+  if (ST.isTargetDarwin()) {
     if (SCS)
       report_fatal_error("ShadowCallStack attribute not supported on Darwin.");
     return getDarwinCallPreservedMask(MF, CC);

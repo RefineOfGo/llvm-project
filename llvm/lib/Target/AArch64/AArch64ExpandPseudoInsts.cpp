@@ -49,9 +49,9 @@ public:
   const AArch64InstrInfo *TII;
 
   bool run(MachineFunction &MF);
+  bool expandMBB(MachineBasicBlock &MBB);
 
 private:
-  bool expandMBB(MachineBasicBlock &MBB);
   bool expandMI(MachineBasicBlock &MBB, MachineBasicBlock::iterator MBBI,
                 MachineBasicBlock::iterator &NextMBBI);
   bool expandMultiVecPseudo(MachineBasicBlock &MBB,
@@ -1960,6 +1960,12 @@ bool AArch64ExpandPseudoImpl::expandMBB(MachineBasicBlock &MBB) {
   }
 
   return Modified;
+}
+
+bool AArch64ExpandPseudoPass::expandMBB(MachineBasicBlock &MBB) {
+  AArch64ExpandPseudoImpl Expander;
+  Expander.TII = MBB.getParent()->getSubtarget<AArch64Subtarget>().getInstrInfo();
+  return Expander.expandMBB(MBB);
 }
 
 bool AArch64ExpandPseudoImpl::run(MachineFunction &MF) {

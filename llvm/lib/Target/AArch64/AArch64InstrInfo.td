@@ -3707,6 +3707,12 @@ def RET_ReallyLR : Pseudo<(outs), (ins), [(AArch64retglue)]>,
   let isReturn = 1;
 }
 
+// Keep the stack guard in the entry prologue until after block placement.
+let hasSideEffects = 1, mayLoad = 1, mayStore = 1, isNotDuplicable = 1,
+    Uses = [SP, FP, LR], Defs = [X16, X17, NZCV] in
+def ROG_STACK_CHECK : Pseudo<(outs), (ins i64imm:$size), []>,
+                      Sched<[]>;
+
 // This is a directive-like pseudo-instruction. The purpose is to insert an
 // R_AARCH64_TLSDESC_CALL relocation at the offset of the following instruction
 // (which in the usual case is a BLR).

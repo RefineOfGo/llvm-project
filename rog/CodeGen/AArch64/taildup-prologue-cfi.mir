@@ -1,0 +1,36 @@
+# RUN: llc -mtriple=aarch64-linux -O3 -run-pass=block-placement -verify-machineinstrs %s -o - | FileCheck %s
+#
+# Both entry paths reach the same prologue. Copying it into bb.3 would
+# leave CFIFixup with two independent sets of frame setup instructions.
+# CHECK-LABEL: name: check
+# CHECK: frame-setup CFI_INSTRUCTION offset $w30, -8
+# CHECK-NOT: frame-setup CFI_INSTRUCTION offset $w30, -8
+---
+name: check
+body: |
+  bb.0:
+    successors: %bb.3(0x00000000), %bb.1(0x80000000)
+    CBZX $x0, %bb.3
+
+  bb.1:
+    successors: %bb.4, %bb.2
+    $sp = frame-setup SUBXri $sp, 16, 0
+    frame-setup CFI_INSTRUCTION def_cfa_offset 16
+    frame-setup STPXi $fp, $lr, $sp, 0
+    frame-setup CFI_INSTRUCTION offset $w30, -8
+    CBZX $x1, %bb.4
+
+  bb.2:
+    successors:
+    BL &fail, implicit-def $lr, implicit $sp
+    BRK 0
+
+  bb.3:
+    $x0 = ADDXri $x0, 1, 0
+    B %bb.1
+
+  bb.4:
+    successors:
+    BL &fail, implicit-def $lr, implicit $sp
+    BRK 0
+...

@@ -40,6 +40,15 @@ std::optional<ROGStackCheck> ROGStackCheck::split(MachineFunction &MF,
       report_fatal_error("Missing continuation for ROG stack check in " +
                          MF.getName());
   } else {
+    // PEI places incoming parameter locations before the check. We split
+    // after LiveDebugValues, and debug ranges end at block boundaries.
+    // Both paths preserve the arguments, so restart their locations in
+    // the new body. An existing fallthrough already has its own locations.
+    auto Insert = Body->begin();
+    for (const auto &I : make_range(Check.begin(), MI))
+      if (I.isDebugValue())
+        Body->insert(Insert, MF.CloneMachineInstr(&I));
+
     Body->setSectionID(Check.getSectionID());
     Body->setIsEndSection(Check.isEndSection());
     Check.setIsEndSection(false);

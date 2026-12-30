@@ -278,6 +278,15 @@ public:
 
 FunctionPass *createX86ExpandPseudoLegacyPass();
 
+class X86ExpandROGStackCheckPass
+    : public RequiredPassInfoMixin<X86ExpandROGStackCheckPass> {
+public:
+  PreservedAnalyses run(MachineFunction &MF, MachineFunctionAnalysisManager &);
+};
+
+FunctionPass *createX86ExpandROGStackCheckPass();
+void initializeX86ExpandROGStackCheckPass(PassRegistry &);
+
 /// This pass converts X86 cmov instructions into branch when profitable.
 class X86CmovConversionPass
     : public OptionalPassInfoMixin<X86CmovConversionPass> {

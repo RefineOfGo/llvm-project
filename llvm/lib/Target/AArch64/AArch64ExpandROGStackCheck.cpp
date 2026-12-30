@@ -17,12 +17,10 @@
 #include "AArch64MachineFunctionInfo.h"
 #include "AArch64Subtarget.h"
 #include "MCTargetDesc/AArch64AddressingModes.h"
-#include "llvm/ADT/STLExtras.h"
 #include "llvm/CodeGen/CFIInstBuilder.h"
-#include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
-#include "llvm/CodeGen/StackMaps.h"
+#include "llvm/CodeGen/ROGStackCheck.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/ROGRuntimeSymbols.h"
@@ -141,8 +139,9 @@ static void emitStackCheck(MachineBasicBlock &Check, MachineBasicBlock &Grow,
       .addMBB(&Grow);
 }
 
-static void emitMorestack(MachineBasicBlock &Grow, MachineBasicBlock &Body,
-                          uint64_t StackSize, const AArch64InstrInfo *TII) {
+static void emitMorestack(const ROGStackCheck &Blocks,
+                          const AArch64InstrInfo *TII) {
+  const auto &[Check, Body, Grow, StackSize] = Blocks;
   MachineFunction &MF = *Grow.getParent();
   DebugLoc DL;
 
@@ -172,20 +171,8 @@ static void emitMorestack(MachineBasicBlock &Grow, MachineBasicBlock &Body,
       .addExternalSymbol(kROGStackCheckFn)
       .addUse(AArch64::FP, RegState::ImplicitKill);
 
-  // Incoming stack arguments start above the temporary frame record.
-  if (MF.getFunction().hasGC()) {
-    MachineInstrBuilder Map =
-        BuildMI(&Grow, DL, TII->get(TargetOpcode::STACKMAP))
-            .addImm(kROGPrologueEntryStackMapID)
-            .addImm(0);
-    if (unsigned Bytes =
-            MF.getInfo<AArch64FunctionInfo>()->getBytesInStackArgArea())
-      Map.addImm(StackMaps::DirectMemRefOp)
-          .addReg(AArch64::SP)
-          .addImm(16)
-          .addImm(StackMaps::ConstantOp)
-          .addImm(Bytes);
-  }
+  Blocks.emitEntryStackMap(
+      AArch64::SP, MF.getInfo<AArch64FunctionInfo>()->getBytesInStackArgArea());
 
   BuildMI(&Grow, DL, TII->get(AArch64::LDPXpost), AArch64::SP)
       .addDef(AArch64::FP)
@@ -200,57 +187,24 @@ static void emitMorestack(MachineBasicBlock &Grow, MachineBasicBlock &Body,
 }
 
 bool AArch64ExpandROGStackCheck::runOnMachineFunction(MachineFunction &MF) {
-  if (!MF.shouldEmitStackCheckROG() ||
-      !MF.getFrameInfo().needsSplitStackProlog())
+  auto Blocks = ROGStackCheck::split(MF, AArch64::ROG_STACK_CHECK);
+  if (!Blocks)
     return false;
 
-  MachineBasicBlock &Check = MF.front();
-  auto MI = llvm::find_if(Check, [](const MachineInstr &MI) {
-    return MI.getOpcode() == AArch64::ROG_STACK_CHECK;
-  });
-  if (MI == Check.end())
-    report_fatal_error("Missing AArch64 ROG stack check in " + MF.getName());
-
-  const uint64_t StackSize = MI->getOperand(0).getImm();
-  MachineBasicBlock *Body = Check.splitAt(*MI, /*UpdateLiveIns=*/true);
-  if (Body == &Check)
-    report_fatal_error("Missing continuation for ROG stack check in " +
-                       MF.getName());
-  MI->eraseFromParent();
-  Check.setSuccProbability(Check.succ_begin(), BranchProbability::getOne());
-
-  // Keep the cold call at the end of the entry section. The entry stack map
-  // uses a return PC relative to the function symbol.
-  Body->setSectionID(Check.getSectionID());
-  Body->setIsEndSection(Check.isEndSection());
-  Check.setIsEndSection(false);
-  auto End = Body->getIterator();
-  while (std::next(End) != MF.end() && End->sameSection(&*std::next(End)))
-    ++End;
-  auto *Grow = MF.CreateMachineBasicBlock();
-  Grow->setSectionID(Check.getSectionID());
-  Grow->setIsEndSection(End->isEndSection());
-  End->setIsEndSection(false);
-  MF.insert(std::next(End), Grow);
-  for (const auto &LI : Body->liveins())
-    Grow->addLiveIn(LI);
-
-  Grow->addLiveIn(AArch64::LR);
-
-  Check.addSuccessor(Grow, BranchProbability::getZero());
-  Grow->addSuccessor(Body, BranchProbability::getOne());
-
+  auto &Check = Blocks->Check;
+  auto &Grow = Blocks->Grow;
+  Grow.addLiveIn(AArch64::LR);
   const auto &ST = MF.getSubtarget<AArch64Subtarget>();
   // Synchronous CFI can still describe the preceding block's spills.
   const auto *TFL = ST.getFrameLowering();
   if (!TFL->enableFullCFIFixup(MF))
-    TFL->resetCFIToInitialState(*Grow);
+    TFL->resetCFIToInitialState(Grow);
 
   const auto *TII = ST.getInstrInfo();
   emitStackLimitLoad(Check, TII);
-  emitStackCheck(Check, *Grow, StackSize, TII);
-  Grow->sortUniqueLiveIns();
-  emitMorestack(*Grow, *Body, StackSize, TII);
+  emitStackCheck(Check, Grow, Blocks->StackSize, TII);
+  Grow.sortUniqueLiveIns();
+  emitMorestack(*Blocks, TII);
 
   // The guard can contain MOVbaseTLS and MOVi64imm.
   AArch64ExpandPseudoPass::expandMBB(Check);

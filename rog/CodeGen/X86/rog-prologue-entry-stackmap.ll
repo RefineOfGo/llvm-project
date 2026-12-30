@@ -1,7 +1,7 @@
 ; RUN: llc -O3 -verify-machineinstrs < %s | FileCheck %s --check-prefixes=CHECK,SMALL
 ; RUN: llc -O3 -verify-machineinstrs -code-model=large < %s | FileCheck %s --check-prefixes=CHECK,LARGE
 
-; GC functions reuse the entry frame link when available. The entry
+; GC functions save RBP on the growth edge. The entry
 ; record describes arguments above saved RBP and the return address. The
 ; caller is now visible through the ordinary FP chain.
 
@@ -17,22 +17,24 @@ define rogcc ptr @grow_with_stack_args(
     ptr %a4, ptr %a5, ptr %a6, ptr %a7,
     ptr %s0, ptr %s1) #0 gc "statepoint-example" {
 ; CHECK-LABEL: grow_with_stack_args:
-; CHECK:         movq %rsp, %rbp
-; CHECK-NEXT:    .cfi_def_cfa_register %rbp
-; CHECK-NEXT:    cmpq %fs:-16, %rsp
+; CHECK:         cmpq %fs:-16, %rsp
 ; CHECK-NEXT:    jbe [[GROW:.LBB[0-9_]+]]
 ; CHECK-NEXT:  [[BODY:.LBB[0-9_]+]]:
+; CHECK-NEXT:    pushq %rbp
+; CHECK:         movq %rsp, %rbp
+; CHECK-NEXT:    .cfi_def_cfa_register %rbp
 ; CHECK-NEXT:    pushq %rbx
 ; CHECK:       [[GROW]]:
-; CHECK-NEXT:    .cfi_def_cfa %rbp, 16
 ; CHECK-NEXT:    .cfi_same_value %rbx
-; CHECK-NEXT:    leaq -40(%rsp), %r11
+; CHECK-NEXT:    .cfi_same_value %rbp
+; CHECK-NEXT:    pushq %rbp
+; CHECK:         leaq -32(%rsp), %rbp
 ; SMALL:         callq rog_morestack_abi{{$}}
-; LARGE:         movq %r11, %xmm8
-; LARGE-NEXT:    movabsq $rog_morestack_abi_large, %r11
+; LARGE:         movabsq $rog_morestack_abi, %r11
 ; LARGE-NEXT:    callq *%r11
 ; CHECK-NEXT:  .Ltmp[[PE:[0-9]+]]:
-; CHECK-NEXT:    jmp [[BODY]]
+; CHECK-NEXT:    popq %rbp
+; CHECK:         jmp [[BODY]]
 entry:
   %object = alloca [2 x ptr], align 8, !rog.stackobj !0
   call void @use(ptr %object)
@@ -50,8 +52,7 @@ entry:
 define rogcc ptr @grow_reg_only(ptr %a0, ptr %a1) #0 gc "statepoint-example" {
 ; CHECK-LABEL: grow_reg_only:
 ; SMALL:         callq rog_morestack_abi{{$}}
-; LARGE:         movq %r11, %xmm8
-; LARGE-NEXT:    movabsq $rog_morestack_abi_large, %r11
+; LARGE:         movabsq $rog_morestack_abi, %r11
 ; LARGE-NEXT:    callq *%r11
 ; CHECK-NEXT:  .Ltmp[[PE2:[0-9]+]]:
 entry:
@@ -66,13 +67,13 @@ entry:
 }
 
 ; CHECK-LABEL: grow_no_gc:
+; CHECK:         cmpq %fs:-16, %rsp
 ; CHECK:         pushq %rbp
 ; CHECK:         movq %rsp, %rbp
 ; CHECK-NEXT:    .cfi_def_cfa_register %rbp
-; CHECK-NEXT:    cmpq %fs:-16, %rsp
-; CHECK:         leaq -8(%rsp), %r11
+; CHECK:         leaq (%rsp), %rbp
 ; SMALL:         callq rog_morestack_abi{{$}}
-; LARGE:         movabsq $rog_morestack_abi_large, %r11
+; LARGE:         movabsq $rog_morestack_abi, %r11
 
 ; Saving RBP as a callee-saved register does not establish an entry FP.
 ; CHECK-LABEL: grow_no_gc_frameless:
@@ -84,9 +85,9 @@ entry:
 ; CHECK:         popq %rbp
 ; CHECK:         [[SLOW]]:
 ; CHECK:         pushq %rbp
-; CHECK:         movq %rsp, %rbp
+; CHECK:         leaq (%rsp), %rbp
 ; SMALL-NEXT:    callq rog_morestack_abi{{$}}
-; LARGE:         movabsq $rog_morestack_abi_large, %r11
+; LARGE:         movabsq $rog_morestack_abi, %r11
 ; LARGE-NEXT:    callq *%r11
 ; CHECK-NEXT:    popq %rbp
 ; CHECK-NEXT:    .cfi_def_cfa_offset 8

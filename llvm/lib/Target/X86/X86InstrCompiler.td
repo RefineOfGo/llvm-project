@@ -307,6 +307,10 @@ def ASAN_CHECK_MEMACCESS : PseudoI<
 // Pseudo instructions used by segmented stacks.
 //
 
+let hasSideEffects = 1, mayLoad = 1, mayStore = 1, isNotDuplicable = 1,
+    isPseudo = 1, hasNoSchedulingInfo = 1, Uses = [RSP], Defs = [R11, EFLAGS] in
+def ROG_STACK_CHECK : I<0, Pseudo, (outs), (ins i64imm:$size), "", []>;
+
 // This is lowered into a RET instruction by MCInstLower.  We need
 // this so that we don't have to have a MachineBasicBlock which ends
 // with a RET and also has successors.

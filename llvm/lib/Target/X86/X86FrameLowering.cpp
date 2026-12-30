@@ -26,7 +26,6 @@
 #include "llvm/CodeGen/MachineModuleInfo.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/RegisterScavenging.h"
-#include "llvm/CodeGen/StackMaps.h"
 #include "llvm/CodeGen/WinEHFuncInfo.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/EHPersonalities.h"
@@ -36,7 +35,6 @@
 #include "llvm/MC/MCObjectFileInfo.h"
 #include "llvm/MC/MCSymbol.h"
 #include "llvm/Support/LEB128.h"
-#include "llvm/Target/ROGRuntimeSymbols.h"
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/TargetParser/Triple.h"
 #include <cstdlib>
@@ -3705,38 +3703,6 @@ void X86FrameLowering::adjustForSegmentedStacks(
 #endif
 }
 
-// PEI emitted an entry frame. Move just the link and its unwind rules,
-// leaving spills, realignment and local allocation behind the check.
-static void moveROGEntryFP(MachineBasicBlock &Entry, MachineBasicBlock &Check,
-                           const X86Subtarget &ST, bool EmitCFI) {
-  auto I = Entry.begin();
-  auto Take = [&](unsigned Opcode) -> const MachineInstr & {
-    if (I == Entry.end() || !I->getFlag(MachineInstr::FrameSetup) ||
-        I->getOpcode() != Opcode)
-      report_fatal_error("Unexpected ROG frame setup in " +
-                         Entry.getParent()->getName());
-    return *I++;
-  };
-
-  const auto &Push = Take(getPUSHOpcode(ST));
-  if (EmitCFI) {
-    Take(TargetOpcode::CFI_INSTRUCTION);
-    Take(TargetOpcode::CFI_INSTRUCTION);
-  }
-  const auto &Mov = Take(X86::MOV64rr);
-  if (Push.getOperand(0).getReg() != X86::RBP ||
-      Mov.getOperand(0).getReg() != X86::RBP ||
-      Mov.getOperand(1).getReg() != X86::RSP)
-    report_fatal_error("Unexpected ROG frame registers in " +
-                       Entry.getParent()->getName());
-  if (EmitCFI)
-    Take(TargetOpcode::CFI_INSTRUCTION);
-
-  Check.splice(Check.end(), &Entry, Entry.begin(), I);
-  Entry.addLiveIn(X86::RBP);
-  Entry.sortUniqueLiveIns();
-}
-
 void X86FrameLowering::adjustForROGPrologue(
     MachineFunction &MF, MachineBasicBlock &PrologueMBB) const {
   // ROG stack checks stay at function entry. Shrink wrapping may still move the
@@ -3750,172 +3716,17 @@ void X86FrameLowering::adjustForROGPrologue(
   if (MF.getFunction().isVarArg())
     report_fatal_error("ROG prologue do not support vararg functions.");
 
-  // ROG passes closure context via `nest` in R10. The ROG stack-check
-  // prologue only clobbers R11 (and XMM8 in large code model), and
-  // `rog_morestack_abi` (`CSR_ROG_ColdRegs`) preserves R10 across stack growth.
-
-  MachineBasicBlock *entryMBB = &PrologueMBB;
-  MachineFrameInfo &MFI = MF.getFrameInfo();
-  DebugLoc DL;
-
-  if (!MF.shouldEmitStackCheckROG() || !MFI.needsSplitStackProlog())
+  if (!MF.shouldEmitStackCheckROG() || !MF.getFrameInfo().needsSplitStackProlog())
     return;
 
-  uint64_t StackSize = MFI.getStackSize();
-  MachineBasicBlock *allocMBB = MF.CreateMachineBasicBlock();
-  MachineBasicBlock *checkMBB = MF.CreateMachineBasicBlock();
+  if (MF.getInfo<X86MachineFunctionInfo>()->hasSwiftAsyncContext())
+    report_fatal_error("ROG stack checks do not support Swift async frames in " +
+                       MF.getName());
 
-  for (const auto &LI : entryMBB->liveins()) {
-    allocMBB->addLiveIn(LI);
-    checkMBB->addLiveIn(LI);
-  }
-
-  MF.push_back(allocMBB);
-  MF.push_front(checkMBB);
-
-  // Mirror PEI's prologue placement. Split FP keeps the link at entry even
-  // when shrink wrapping moves the rest of the prologue to other blocks.
-  const auto &SavePoints = MFI.getSavePoints();
-  const bool EntryPrologue = SavePoints.empty() || SavePoints.contains(entryMBB);
-  const bool ReuseFP = MFI.isSplitFPPrologue() || (EntryPrologue && hasFP(MF));
-  const bool EmitCFI = needsDwarfCFI(MF);
-  if (ReuseFP)
-    moveROGEntryFP(*entryMBB, *checkMBB, STI, EmitCFI);
-
-  // Use the full frame size on both paths. An early RBP push leaves one
-  // extra word of headroom in the requested stack space.
-  if (StackSize >= kROGStackRedZoneSize) {
-    BuildMI(checkMBB, DL, TII.get(X86::LEA64r), X86::R11)
-      .addUse(X86::RSP)
-      .addImm(1)
-      .addReg(0)
-      .addImm(-StackSize)
-      .addReg(0);
-  }
-
-  int64_t Offset;
-  unsigned SegReg;
-
-  switch (STI.getTargetTriple().getOS()) {
-    default: {
-      report_fatal_error("ROG Stack Growing not supported on this platform.");
-    }
-
-    case Triple::Linux: {
-      Offset = -16;
-      SegReg = X86::FS;
-      break;
-    }
-
-    /* Uses %gs segment and hard-coded slot 6 for stack limit.
-    * See: https://github.com/golang/go/issues/23617 */
-    case Triple::Darwin:
-    case Triple::MacOSX: {
-      Offset = 0x30;
-      SegReg = X86::GS;
-      break;
-    }
-  }
-
-  BuildMI(checkMBB, DL, TII.get(X86::CMP64rm))
-    .addUse(StackSize < kROGStackRedZoneSize ? X86::RSP : X86::R11)
-    .addReg(0)
-    .addImm(1)
-    .addReg(0)
-    .addImm(Offset)
-    .addReg(SegReg);
-
-  BuildMI(checkMBB, DL, TII.get(X86::JCC_1))
-    .addMBB(allocMBB)
-    .addImm(X86::COND_BE);
-
-  if (StackSize < kROGStackRedZoneSize) {
-    BuildMI(allocMBB, DL, TII.get(X86::LEA64r), X86::R11)
-      .addUse(X86::RSP)
-      .addImm(1)
-      .addReg(0)
-      .addImm(-StackSize)
-      .addReg(0);
-  } else {
-    allocMBB->addLiveIn(X86::R11);
-  }
-  allocMBB->addLiveIn(X86::RBP);
-  allocMBB->sortUniqueLiveIns();
-
-  const unsigned DwarfFP = TRI->getDwarfRegNum(X86::RBP, true);
-  if (!ReuseFP) {
-    BuildMI(allocMBB, DL, TII.get(X86::PUSH64r)).addReg(X86::RBP);
-    if (EmitCFI) {
-      BuildCFI(*allocMBB, allocMBB->end(), DL,
-               MCCFIInstruction::cfiDefCfaOffset(nullptr, 2 * SlotSize),
-               MachineInstr::FrameSetup);
-      BuildCFI(*allocMBB, allocMBB->end(), DL,
-               MCCFIInstruction::createOffset(nullptr, DwarfFP,
-                                              -2 * int(SlotSize)),
-               MachineInstr::FrameSetup);
-    }
-    BuildMI(allocMBB, DL, TII.get(X86::MOV64rr), X86::RBP).addReg(X86::RSP);
-  }
-
-  if (MF.getTarget().getCodeModel() == CodeModel::Large) {
-    // The stack-growth target may be more than 2 GiB away from a large-model
-    // function, so a direct rel32 call is not representable. Preserve the
-    // needed stack pointer outside ROG's XMM0-XMM7 argument bank, materialize
-    // the full target address in R11, and call through it. The runtime's large
-    // entry restores R11 before entering the common morestack implementation.
-    BuildMI(allocMBB, DL, TII.get(X86::MOV64toPQIrr), X86::XMM8)
-        .addReg(X86::R11, RegState::Kill);
-    BuildMI(allocMBB, DL, TII.get(X86::MOV64ri), X86::R11)
-        .addExternalSymbol(kROGStackCheckFnLarge);
-    BuildMI(allocMBB, DL, TII.get(X86::CALL64r))
-        .addReg(X86::R11, RegState::Kill)
-        .addUse(X86::XMM8, RegState::ImplicitKill);
-  } else {
-    BuildMI(allocMBB, DL, TII.get(X86::CALL64pcrel32))
-        .addUse(X86::R11, RegState::ImplicitKill)
-        .addExternalSymbol(kROGStackCheckFn);
-  }
-
-  // Both paths have only a frame link at the growth call. Its return PC
-  // identifies the incoming stack arguments even when the body is realigned.
-  if (MF.getFunction().hasGC()) {
-    MachineInstrBuilder StackMapMIB =
-        BuildMI(allocMBB, DL, TII.get(TargetOpcode::STACKMAP))
-            .addImm(kROGPrologueEntryStackMapID)
-            .addImm(0); // No shadow bytes.
-    if (unsigned ArgBytes =
-            MF.getInfo<X86MachineFunctionInfo>()->getArgumentStackSize())
-      StackMapMIB.addImm(StackMaps::DirectMemRefOp)
-          .addReg(X86::RSP)
-          .addImm(2 * SlotSize) // Saved RBP and return address.
-          .addImm(StackMaps::ConstantOp)
-          .addImm(ArgBytes); // Size annotation, folded into the Direct slot.
-  }
-
-  if (!ReuseFP) {
-    BuildMI(allocMBB, DL, TII.get(X86::POP64r), X86::RBP);
-    if (EmitCFI) {
-      BuildCFI(*allocMBB, allocMBB->end(), DL,
-               MCCFIInstruction::cfiDefCfaOffset(nullptr, SlotSize),
-               MachineInstr::FrameDestroy);
-      // CFIInstrInserter must see the end of the spill. AsmPrinter lowers
-      // Restore to SameValue for ROG after block layout has been reconciled.
-      BuildCFI(*allocMBB, allocMBB->end(), DL,
-               MCCFIInstruction::createRestore(nullptr, DwarfFP),
-               MachineInstr::FrameDestroy);
-    }
-  }
-
-  BuildMI(allocMBB, DL, TII.get(X86::JMP_1))
-    .addMBB(entryMBB);
-
-  checkMBB->addSuccessor(allocMBB, BranchProbability::getZero());
-  checkMBB->addSuccessor(entryMBB, BranchProbability::getOne());
-  allocMBB->addSuccessor(entryMBB, BranchProbability::getOne());
-
-#ifdef EXPENSIVE_CHECKS
-  MF.verify();
-#endif
+  BuildMI(PrologueMBB, PrologueMBB.begin(), DebugLoc(),
+          TII.get(X86::ROG_STACK_CHECK))
+      .addImm(MF.getFrameInfo().getStackSize())
+      .setMIFlag(MachineInstr::FrameSetup);
 }
 
 /// Lookup an ERTS parameter in the !hipe.literals named metadata node.

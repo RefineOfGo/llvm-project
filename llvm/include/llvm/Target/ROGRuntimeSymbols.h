@@ -4,10 +4,9 @@
 namespace llvm {
 static const char *        kROGStackLimit           = "rog_stack_limit";
 static const char *        kROGStackCheckFn         = "rog_morestack_abi";
-static const char *        kROGStackCheckFnLarge    = "rog_morestack_abi_large";
 static const char *        kROGStackCheckAttr       = "rog-stack-check";
 static const unsigned long kROGStackRedZoneSize     = 1024;
-// Stackmap ID of the record adjustForROGPrologue emits at the return point
+// Stackmap ID of the record emitted at the return point
 // of the kROGStackCheckFn call: bit 62 marks the record as "prologue-entry"
 // (the function is caught between entry and prologue; the record's only
 // locations describe the incoming stack-argument area relative to the entry

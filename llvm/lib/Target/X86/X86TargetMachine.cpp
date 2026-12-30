@@ -87,6 +87,7 @@ extern "C" LLVM_C_ABI void LLVMInitializeX86Target() {
   initializeMachineKCFILegacyPass(PR);
   initializeX86LowerTileCopyLegacyPass(PR);
   initializeX86ExpandPseudoLegacyPass(PR);
+  initializeX86ExpandROGStackCheckPass(PR);
   initializeX86ExecutionDomainFixPass(PR);
   initializeX86DomainReassignmentLegacyPass(PR);
   initializeX86AvoidSFBLegacyPass(PR);
@@ -381,6 +382,7 @@ public:
   bool addPostFastRegAllocRewrite() override;
   void addPostRegAlloc() override;
   void addPreEmitPass() override;
+  void addPostBBSections() override;
   void addPreEmitPass2() override;
   void addPreSched2() override;
   bool addRegAssignAndRewriteOptimized() override;
@@ -573,6 +575,10 @@ void X86PassConfig::addPreEmitPass() {
   }
   addPass(createX86CompressEVEXLegacyPass());
   addPass(createX86InsertX87WaitLegacyPass());
+}
+
+void X86PassConfig::addPostBBSections() {
+  addPass(createX86ExpandROGStackCheckPass());
 }
 
 void X86PassConfig::addPreEmitPass2() {

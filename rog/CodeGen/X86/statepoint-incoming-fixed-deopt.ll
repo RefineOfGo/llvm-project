@@ -8,8 +8,8 @@ declare rogcc void @bar()
 declare rogcc void @bar_many(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)
 declare token @llvm.experimental.gc.statepoint.p0(i64, i32, ptr, i32, i32, ...)
 
-; The eight scalar arguments consume ROG's GPR argument registers, leaving
-; every slice field in an incoming fixed stack slot.  The data pointer is a
+; The first seven scalar arguments consume ROG's GPR argument registers.
+; The eighth argument and the slice are on the stack. The data pointer is a
 ; deopt root at the statepoint.  Record its original incoming slot directly;
 ; do not load it into a callee-saved register across the call merely to report
 ; its location.
@@ -125,18 +125,22 @@ out:
 ; A realigned frame plus stack-passed statepoint call arguments used to make PEI
 ; apply the in-call SP adjustment to every statepoint frame-index operand. That
 ; is only valid for SP-based locations. This incoming fixed argument stays
-; frame-pointer based and must remain at 16(%rbp), not be shifted by the call
-; sequence's outgoing stack arguments.
+; frame-pointer based. The eighth argument occupies 16(%rbp), so the slice
+; data pointer stays at 24(%rbp) even while outgoing arguments are pushed.
 define rogcc void @incoming_fixed_pointer_with_stack_call_args(
     ptr %a0, ptr %a1, ptr %a2, ptr %a3,
     ptr %a4, ptr %a5, ptr %a6, ptr %a7,
     { ptr, i64, i64 } %slice) gc "statepoint-example" {
+; CHECK-LABEL: incoming_fixed_pointer_with_stack_call_args:
+; CHECK:       movq 24(%rbp), %[[DATA:r[a-z0-9]+]]
+; CHECK:       pushq %[[DATA]]
+; CHECK:       callq bar_many@PLT
 ; STACKMAP-LABEL: .section .llvm_stackmaps,"ao",@progbits,incoming_fixed_pointer_with_stack_call_args
 ; STACKMAP:       .quad incoming_fixed_pointer_with_stack_call_args
 ; STACKMAP:       .byte 3
 ; STACKMAP-NEXT:  .byte 0
 ; STACKMAP-NEXT:  .short 6
-; STACKMAP-NEXT:  .long 16
+; STACKMAP-NEXT:  .long 24
 entry:
   %buf = alloca [64 x i8], align 64
   call void asm sideeffect "", "r"(ptr %buf)

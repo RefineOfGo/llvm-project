@@ -1300,6 +1300,11 @@ bool LinkerScript::assignOffsets(OutputSection *sec) {
       // disable the default handling if the return value is true.
       if (!(synthesizeAlign && ctx.target->synthesizeAlign(dot, isec)))
         dot = alignToPowerOf2(dot, isec->addralign);
+      // AMD64 TLS ends at TP. Put padding before the reserved words so
+      // the loader cannot reuse the gap below TP for another module.
+      if (isTbss && isec == ctx.in.rogTLSReserve.get() && ctx.tlsPhdr)
+        dot = alignToPowerOf2(dot + isec->getSize(), ctx.tlsPhdr->p_align) -
+              isec->getSize();
       isec->outSecOff = dot - sec->addr;
       dot += isec->getSize();
 

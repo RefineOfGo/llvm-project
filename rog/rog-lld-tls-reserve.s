@@ -9,6 +9,15 @@
 # RUN: ld.lld %t.freebsd.o -o %t.freebsd -e _start
 # RUN: llvm-readelf -S -l %t.freebsd | FileCheck %s --check-prefix=NORESERVE
 
+## A 64-byte TLS alignment must not leave a loader-reusable gap below TP.
+# RUN: llvm-mc -filetype=obj -triple=x86_64-unknown-linux -defsym ALIGNED=1 %s -o %t.align.o
+# RUN: ld.lld %t.align.o -o %t.align -e _start
+# RUN: llvm-readelf -l %t.align | FileCheck %s --check-prefix=ALIGNED
+# RUN: echo 'SECTIONS { . = 0x210000; .tdata : { *(.tdata) } .tbss : { *(.tbss*) . += 8; } }' > %t.ld
+# RUN: not ld.lld -T %t.ld %t.o -o %t.bad 2>&1 | FileCheck %s --check-prefix=INVALID
+# ALIGNED: TLS {{.*}} 0x000008 0x000040 R 0x40
+# INVALID: error: AMD64 ROG TLS reserve must start at TP-16
+
 # RESERVE:        .tdata
 # RESERVE-SAME:   000008
 # RESERVE:      .tbss
@@ -36,7 +45,11 @@ _start:
   retq
 
 .section .tdata,"awT",@progbits
+.ifdef ALIGNED
+.p2align 6
+.else
 .p2align 3
+.endif
 tls_init:
   .quad 42
 

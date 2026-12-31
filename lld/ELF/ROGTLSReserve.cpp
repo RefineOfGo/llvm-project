@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "InputSection.h"
 #include "OutputSections.h"
+#include "SyntheticSections.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/BinaryFormat/ELF.h"
 
@@ -73,4 +74,16 @@ void elf::placeROGTLSReserveAtEnd(Ctx &ctx) {
   }
   if (found && lastISD)
     lastISD->sections.push_back(reserve);
+}
+
+void elf::verifyROGTLSReserve(Ctx &ctx) {
+  auto *reserve = ctx.in.rogTLSReserve.get();
+  if (!reserve)
+    return;
+
+  auto *tls = ctx.tlsPhdr;
+  if (!tls || !reserve->parent ||
+      reserve->getVA() + reserve->getSize() != tls->p_vaddr + tls->p_memsz ||
+      ((tls->p_vaddr + tls->p_memsz) & (tls->p_align - 1)))
+    Err(ctx) << "AMD64 ROG TLS reserve must start at TP-16";
 }

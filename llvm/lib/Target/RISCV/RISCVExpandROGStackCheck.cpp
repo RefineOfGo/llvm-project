@@ -12,6 +12,7 @@
 #include "RISCVMachineFunctionInfo.h"
 #include "RISCVSubtarget.h"
 #include "llvm/CodeGen/CFIInstBuilder.h"
+#include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/ROGStackCheck.h"
@@ -78,6 +79,20 @@ bool RISCVExpandROGStackCheck::runOnMachineFunction(MachineFunction &MF) {
   Grow.addLiveIn(FP);
   Grow.sortUniqueLiveIns();
   CFIInstBuilder CFI(&Grow, MachineInstr::NoFlags);
+  // Grow is laid out after the body, which can end in a noreturn call
+  // with the normal frame's spill rules still active. The branch to Grow
+  // precedes the prologue, so none of those saves have happened.
+  CFI.buildDefCFA(SP, 0);
+  for (const auto &CS : MF.getFrameInfo().getCalleeSavedInfo()) {
+    MCRegister Reg = CS.getReg();
+    if (RISCV::GPRPairRegClass.contains(Reg)) {
+      const auto *TRI = MF.getSubtarget().getRegisterInfo();
+      CFI.buildRestore(TRI->getSubReg(Reg, RISCV::sub_gpr_even));
+      CFI.buildRestore(TRI->getSubReg(Reg, RISCV::sub_gpr_odd));
+    } else {
+      CFI.buildRestore(Reg);
+    }
+  }
   BuildMI(&Grow, DL, TII->get(RISCV::ADDI), SP).addReg(SP).addImm(-16);
   CFI.buildDefCFA(SP, 16);
   BuildMI(&Grow, DL, TII->get(RISCV::SD)).addReg(FP).addReg(SP).addImm(0);

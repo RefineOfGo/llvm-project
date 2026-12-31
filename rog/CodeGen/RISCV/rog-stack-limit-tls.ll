@@ -24,6 +24,9 @@ define void @checked() uwtable "frame-pointer"="all" "rog-stack-check" {
 ; CHECK: call use
 ; CHECK: ret
 ; CHECK: [[GROW]]:
+; CHECK-NEXT: .cfi_def_cfa sp, 0
+; CHECK-NEXT: .cfi_restore ra
+; CHECK-NEXT: .cfi_restore s0
 ; CHECK-NEXT: addi sp, sp, -16
 ; CHECK-NEXT: .cfi_def_cfa sp, 16
 ; CHECK-NEXT: sd s0, 0(sp)

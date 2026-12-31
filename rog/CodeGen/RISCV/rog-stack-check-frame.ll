@@ -44,10 +44,17 @@ define void @far() "rog-stack-check" "frame-pointer"="all" {
 ; At the return PC the ninth argument is above the saved s0/ra pair.
 define rogcc i64 @arg9(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h, i64 %i) uwtable "frame-pointer"="all" "rog-stack-check" gc "rog" {
 ; CHECK-LABEL: arg9:
+; CHECK: sd s1, 56(sp)
+; CHECK: addi s0, sp, 80
 ; CHECK: call rog_morestack_abi
 ; CHECK-NEXT: [[RET:.Ltmp[0-9]+]]:
 ; CHECK-NEXT: ld s0, 0(sp)
 ; CHECK: .section .llvm_stackmaps
+; The CSR range includes s1 at s0-24 despite the SP-relative store.
+; CHECK: .quad arg9-
+; CHECK-NEXT: .quad 80
+; CHECK-NEXT: .word 4294967272
+; CHECK-NEXT: .word 0
 ; CHECK: .half 2
 ; CHECK-NEXT: .word 16
 ; CHECK-NEXT: .word 8

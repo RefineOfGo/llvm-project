@@ -540,17 +540,23 @@ void StackMaps::recordStackMapOpers(const MCSymbol &MILabel,
   Register FPReg = RegInfo->getFrameRegister(*AP.MF);
   int32_t Lo = 0, Hi = 0;
   bool Any = false;
+  // RISC-V addresses spills through SP during the prologue, before setting
+  // up s0. For non-variadic functions s0 is the incoming SP, even if the
+  // prologue adjusts SP in multiple steps or realigns it dynamically.
+  const bool FPIsIncomingSP =
+      OutContext.getTargetTriple().isRISCV64ROGLinuxGNU() &&
+      TFI->hasFP(*AP.MF) && !AP.MF->getFunction().isVarArg();
   for (const CalleeSavedInfo &CSI : MFI.getCalleeSavedInfo()) {
     if (CSI.isSpilledToReg())
       continue;
     int FI = CSI.getFrameIdx();
     Register FrameReg;
     StackOffset Off = TFI->getFrameIndexReference(*AP.MF, FI, FrameReg);
-    // Only frame-pointer-relative slots can be located by the runtime (which
-    // keys off the saved RBP). With ROG forcing frame pointers this holds for
-    // the callee-saved slots; skip anything else defensively.
-    if (FrameReg != FPReg)
-      continue;
+    if (FrameReg != FPReg) {
+      if (!FPIsIncomingSP || MFI.getStackID(FI) != TargetStackID::Default)
+        continue;
+      Off = TFI->getFrameIndexReferenceFromSP(*AP.MF, FI);
+    }
     int32_t O = static_cast<int32_t>(Off.getFixed());
     int32_t Sz = static_cast<int32_t>(MFI.getObjectSize(FI));
     if (!Any) {

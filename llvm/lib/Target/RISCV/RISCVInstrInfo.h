@@ -152,6 +152,15 @@ public:
 
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
 
+  bool preservesZeroValueInReg(const MachineInstr *MI, Register Reg,
+                               const TargetRegisterInfo *TRI) const override {
+    return !MI->modifiesRegister(Reg, TRI);
+  }
+
+  bool analyzeBranchPredicate(MachineBasicBlock &MBB,
+                              MachineBranchPredicate &MBP,
+                              bool AllowModify) const override;
+
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,
                      MachineBasicBlock *&FBB,
                      SmallVectorImpl<MachineOperand> &Cond,
@@ -198,6 +207,10 @@ public:
 
   MachineInstr *emitLdStWithAddr(MachineInstr &MemI,
                                  const ExtAddrMode &AM) const override;
+
+  std::optional<ExtAddrMode>
+  getAddrModeFromMemoryOp(const MachineInstr &MI,
+                          const TargetRegisterInfo *TRI) const override;
 
   bool getMemOperandsWithOffsetWidth(
       const MachineInstr &MI, SmallVectorImpl<const MachineOperand *> &BaseOps,

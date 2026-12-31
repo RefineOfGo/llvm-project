@@ -26,6 +26,7 @@
 #include "llvm/ADT/Statistic.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/CodeGen/AsmPrinter.h"
+#include "llvm/CodeGen/FaultMaps.h"
 #include "llvm/CodeGen/MachineConstantPool.h"
 #include "llvm/CodeGen/MachineInstr.h"
 #include "llvm/CodeGen/MachineModuleInfo.h"
@@ -58,6 +59,7 @@ public:
 
 private:
   const RISCVSubtarget *STI;
+  FaultMaps FM{*this};
 
 public:
   explicit RISCVAsmPrinter(TargetMachine &TM,
@@ -395,6 +397,26 @@ void RISCVAsmPrinter::emitInstruction(const MachineInstr *MI) {
   case RISCV::KCFI_CHECK:
     LowerKCFI_CHECK(*MI);
     return;
+  case TargetOpcode::FAULTING_OP: {
+    auto Kind = static_cast<FaultMaps::FaultKind>(MI->getOperand(1).getImm());
+    MCSymbol *Handler = MI->getOperand(2).getMBB()->getSymbol();
+    MCSymbol *Fault = OutContext.createTempSymbol();
+    OutStreamer->emitLabel(Fault);
+    FM.recordFaultingOp(Kind, Fault, Handler);
+
+    MCInst Inst;
+    Inst.setOpcode(MI->getOperand(3).getImm());
+    if (Register Def = MI->getOperand(0).getReg())
+      Inst.addOperand(MCOperand::createReg(Def));
+    for (const MachineOperand &MO : llvm::drop_begin(MI->operands(), 4)) {
+      MCOperand Op;
+      if (lowerOperand(MO, Op))
+        Inst.addOperand(Op);
+    }
+    OutStreamer->AddComment("on-fault: " + Handler->getName());
+    EmitToStreamer(*OutStreamer, Inst);
+    return;
+  }
   case TargetOpcode::STACKMAP:
     return LowerSTACKMAP(*OutStreamer, SM, *MI);
   case TargetOpcode::PATCHPOINT:
@@ -663,6 +685,7 @@ void RISCVAsmPrinter::emitEndOfAsmFile(Module &M) {
   RISCVTargetStreamer &RTS = getTargetStreamer();
 
   if (TM.getTargetTriple().isOSBinFormatELF()) {
+    FM.serializeToFaultMapSection();
     RTS.finishAttributeSection();
     emitNoteGnuProperty(M);
   }

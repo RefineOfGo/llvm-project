@@ -1371,6 +1371,31 @@ unsigned RISCVCC::getInverseBranchOpcode(unsigned BCC) {
   }
 }
 
+bool RISCVInstrInfo::analyzeBranchPredicate(MachineBasicBlock &MBB,
+                                            MachineBranchPredicate &MBP,
+                                            bool AllowModify) const {
+  MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
+  SmallVector<MachineOperand, 3> Cond;
+  if (analyzeBranch(MBB, TBB, FBB, Cond, AllowModify) || Cond.size() != 3)
+    return true;
+
+  unsigned Opc = Cond[0].getImm();
+  if (Opc != RISCV::BEQ && Opc != RISCV::BNE)
+    return true;
+  if (Cond[1].getReg() != RISCV::X0 && Cond[2].getReg() != RISCV::X0)
+    return true;
+
+  MBP.LHS = Cond[1].getReg() == RISCV::X0 ? Cond[2] : Cond[1];
+  MBP.RHS = MachineOperand::CreateImm(0);
+  MBP.Predicate = Opc == RISCV::BEQ ? MachineBranchPredicate::PRED_EQ
+                                    : MachineBranchPredicate::PRED_NE;
+  MBP.TrueDest = TBB;
+  MBP.FalseDest = FBB ? FBB : MBB.getNextNode();
+  MBP.ConditionDef = nullptr;
+  MBP.SingleUseCondition = false;
+  return !MBP.FalseDest;
+}
+
 bool RISCVInstrInfo::analyzeBranch(MachineBasicBlock &MBB,
                                    MachineBasicBlock *&TBB,
                                    MachineBasicBlock *&FBB,
@@ -1390,6 +1415,10 @@ bool RISCVInstrInfo::analyzeBranch(MachineBasicBlock &MBB,
   int NumTerminators = 0;
   for (auto J = I.getReverse(); J != MBB.rend() && isUnpredicatedTerminator(*J);
        J++) {
+    // The exceptional successor of a faulting access cannot be rewritten
+    // like an ordinary conditional branch.
+    if (J->getOpcode() == TargetOpcode::FAULTING_OP)
+      return true;
     NumTerminators++;
     if (J->getDesc().isUnconditionalBranch() ||
         J->getDesc().isIndirectBranch()) {
@@ -2081,6 +2110,8 @@ unsigned RISCVInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
     return get(MI.getOperand(MI.getNumExplicitOperands() - 3).getImm())
                .getSize() +
            6;
+  case TargetOpcode::FAULTING_OP:
+    return get(MI.getOperand(3).getImm()).getSize();
   case TargetOpcode::STACKMAP:
     // The upper bound for a stackmap intrinsic is the full length of its shadow
     return StackMapOpers(&MI).getNumPatchBytes();
@@ -3433,6 +3464,24 @@ bool RISCVInstrInfo::isLdStSafeToPair(const MachineInstr &LdSt,
     return false;
 
   return true;
+}
+
+std::optional<ExtAddrMode>
+RISCVInstrInfo::getAddrModeFromMemoryOp(const MachineInstr &MI,
+                                        const TargetRegisterInfo *TRI) const {
+  const MachineOperand *Base;
+  int64_t Offset;
+  bool Scalable;
+  if (!getMemOperandWithOffset(MI, Base, Offset, Scalable, TRI) || Scalable ||
+      !Base->isReg())
+    return std::nullopt;
+
+  ExtAddrMode AM;
+  AM.BaseReg = Base->getReg();
+  AM.Displacement = Offset;
+  AM.ScaledReg = 0;
+  AM.Scale = 0;
+  return AM;
 }
 
 bool RISCVInstrInfo::getMemOperandsWithOffsetWidth(

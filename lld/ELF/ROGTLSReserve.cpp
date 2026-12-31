@@ -65,7 +65,7 @@ public:
 
 void elf::maybeAddROGTLSReserve(Ctx &ctx) {
   if (ctx.arg.shared || ctx.arg.relocatable || ctx.arg.ekind != ELF64LEKind ||
-      ctx.arg.osabi != ELFOSABI_NONE)
+      (ctx.arg.osabi != ELFOSABI_NONE && ctx.arg.osabi != ELFOSABI_GNU))
     return;
   const auto *layout = getLayout(ctx);
   if (!layout)

@@ -1,7 +1,7 @@
 # RUN: llvm-mc -filetype=obj -triple=aarch64 %s -o %t.o
 # RUN: ld.lld %t.o -o %t
 # RUN: llvm-readelf -Sl %t | FileCheck %s
-# RUN: ld.lld -pie %t.o -o %t.pie
+# RUN: ld.lld -pie --gc-sections %t.o -o %t.pie
 # RUN: llvm-readelf -Sl %t.pie | FileCheck %s
 # RUN: ld.lld -shared %t.o -o %t.so
 # RUN: llvm-readelf -S %t.so | FileCheck %s --check-prefix=MODULE
@@ -22,8 +22,8 @@
 _start:
   ret
 
-.section .tdata.x,"awT",@progbits
+.section .tdata.x,"awTR",@progbits
 .p2align 6
 .quad 123
-.section .tbss.x,"awT",@nobits
+.section .tbss.x,"awTR",@nobits
 .zero 8

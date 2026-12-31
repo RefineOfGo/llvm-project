@@ -1,17 +1,16 @@
-; RUN: split-file %s %t
-; RUN: cat %t/body.ll %t/initial.ll | llc -verify-machineinstrs | FileCheck %s --check-prefix=IE
-; RUN: cat %t/body.ll %t/local.ll | llc -verify-machineinstrs | FileCheck %s --check-prefix=LE
+; RUN: llc -verify-machineinstrs -relocation-model=static < %s | FileCheck %s --implicit-check-not=rog_stack_limit
+; RUN: llc -verify-machineinstrs -relocation-model=pic < %s | FileCheck %s --implicit-check-not=rog_stack_limit
 
-; IE: :gottprel:rog_stack_limit
-; LE: :tprel_hi12:rog_stack_limit
-
-;--- body.ll
 target triple = "aarch64-rog-linux-gnu"
-define void @checked() "frame-pointer"="all" "rog-stack-check" {
+
+declare void @use(ptr)
+
+define void @check() "frame-pointer"="all" "rog-stack-check" {
+; CHECK-LABEL: check:
+; CHECK: mrs x17, TPIDR_EL0
+; CHECK-NEXT: ldr x17, [x17, #16]
+; CHECK: cmp sp, x17
+  %frame = alloca [48 x i8], align 8
+  call void @use(ptr %frame)
   ret void
 }
-
-;--- initial.ll
-@rog_stack_limit = external thread_local(initialexec) global i64
-;--- local.ll
-@rog_stack_limit = external thread_local(localexec) global i64

@@ -21,10 +21,7 @@
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/ROGStackCheck.h"
-#include "llvm/IR/Module.h"
-#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Target/ROGRuntimeSymbols.h"
-#include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
 
@@ -49,44 +46,13 @@ INITIALIZE_PASS(AArch64ExpandROGStackCheck, "aarch64-expand-rog-stack-check",
 
 static void emitStackLimitLoad(MachineBasicBlock &Check,
                                const AArch64InstrInfo *TII) {
-  MachineFunction &MF = *Check.getParent();
+  // The executable reserves the first two words after the TCB for all plugins.
   DebugLoc DL;
-  const auto *GV =
-      MF.getFunction().getParent()->getGlobalVariable(kROGStackLimit);
-  if (!GV)
-    report_fatal_error("Missing rog_stack_limit declaration");
-  if (MF.getTarget().getTLSModel(GV) == TLSModel::InitialExec) {
-    BuildMI(&Check, DL, TII->get(AArch64::MOVbaseTLS), AArch64::X16);
-    BuildMI(&Check, DL, TII->get(AArch64::ADRP), AArch64::X17)
-        .addGlobalAddress(GV, 0, AArch64II::MO_TLS | AArch64II::MO_PAGE);
-    BuildMI(&Check, DL, TII->get(AArch64::LDRXui), AArch64::X17)
-        .addReg(AArch64::X17, RegState::Kill)
-        .addGlobalAddress(GV, 0, AArch64II::MO_TLS | AArch64II::MO_PAGEOFF |
-                                     AArch64II::MO_NC);
-    BuildMI(&Check, DL, TII->get(AArch64::ADDXrr), AArch64::X17)
-        .addReg(AArch64::X16, RegState::Kill)
-        .addReg(AArch64::X17, RegState::Kill);
-    BuildMI(&Check, DL, TII->get(AArch64::LDRXui), AArch64::X17)
-        .addReg(AArch64::X17, RegState::Kill)
-        .addImm(0);
-  } else {
-    // Local-exec uses 24-bit TLS by default.
-    unsigned Size = MF.getTarget().Options.TLSSize;
-    if (Size != 0 && Size != 12 && Size != 24)
-      report_fatal_error("Unsupported AArch64 ROG TLS size");
-    BuildMI(&Check, DL, TII->get(AArch64::MOVbaseTLS), AArch64::X17);
-    unsigned Flags = AArch64II::MO_TLS | AArch64II::MO_PAGEOFF;
-    if (Size != 12) {
-      BuildMI(&Check, DL, TII->get(AArch64::ADDXri), AArch64::X17)
-          .addReg(AArch64::X17, RegState::Kill)
-          .addGlobalAddress(GV, 0, AArch64II::MO_TLS | AArch64II::MO_HI12)
-          .addImm(12);
-      Flags |= AArch64II::MO_NC;
-    }
-    BuildMI(&Check, DL, TII->get(AArch64::LDRXui), AArch64::X17)
-        .addReg(AArch64::X17, RegState::Kill)
-        .addGlobalAddress(GV, 0, Flags);
-  }
+  BuildMI(&Check, DL, TII->get(AArch64::MRS), AArch64::X17)
+      .addImm(AArch64SysReg::TPIDR_EL0);
+  BuildMI(&Check, DL, TII->get(AArch64::LDRXui), AArch64::X17)
+      .addReg(AArch64::X17, RegState::Kill)
+      .addImm(16 / 8);
 }
 
 // Compute the requested SP in X16. AArch64 SUB accepts a 12-bit immediate
@@ -206,7 +172,7 @@ bool AArch64ExpandROGStackCheck::runOnMachineFunction(MachineFunction &MF) {
   Grow.sortUniqueLiveIns();
   emitMorestack(*Blocks, TII);
 
-  // The guard can contain MOVbaseTLS and MOVi64imm.
+  // The guard can contain MOVi64imm.
   AArch64ExpandPseudoPass::expandMBB(Check);
   return true;
 }

@@ -4,11 +4,8 @@
 ; RUN: llc -relocation-model=pic -filetype=obj < %s | llvm-readobj --relocations - | FileCheck %s --check-prefix=CALL
 ; CALL: R_AARCH64_CALL26 rog_morestack_abi
 ;
-; A plugin must reference the runtime's TLS slot without defining its own.
-; TLS: Name: rog_stack_limit
-; TLS: Binding: Global
-; TLS-NEXT: Type: TLS
-; TLS: Section: Undefined
+; TLS: Symbols [
+; TLS-NOT: rog_stack_limit
 
 target triple = "aarch64-rog-linux-gnu"
 

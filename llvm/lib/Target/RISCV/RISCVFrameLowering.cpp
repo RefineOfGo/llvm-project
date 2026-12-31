@@ -2579,6 +2579,12 @@ bool RISCVFrameLowering::restoreCalleeSavedRegisters(
 }
 
 bool RISCVFrameLowering::enableShrinkWrapping(const MachineFunction &MF) const {
+  // A fault may inject a panic call by replacing ra. Save the caller's
+  // return address before even the first potentially faulting instruction.
+  if (STI.getTargetTriple().isRISCV64ROGLinuxGNU() &&
+      MF.getFunction().hasFnAttribute("rog-stack-check"))
+    return false;
+
   // Keep the conventional code flow when not optimizing.
   if (MF.getFunction().hasOptNone())
     return false;
@@ -2688,7 +2694,11 @@ static void emitStackProbeInline(MachineBasicBlock::iterator MBBI, DebugLoc DL,
   MachineBasicBlock *ExitMBB = MF.CreateMachineBasicBlock(MBB.getBasicBlock());
   MF.insert(MBBInsertPoint, ExitMBB);
   MachineInstr::MIFlag Flags = MachineInstr::FrameSetup;
-  Register ScratchReg = RISCV::X7;
+  // ROG passes the closure environment in t2 (nest). The probe runs before
+  // the body can save it. Reuse t0, the entry check's dead limit register.
+  Register ScratchReg = Subtarget.getTargetTriple().isRISCV64ROGLinuxGNU()
+                            ? RISCV::X5
+                            : RISCV::X7;
 
   // ScratchReg = ProbeSize
   TII->movImm(MBB, MBBI, DL, ScratchReg, ProbeSize, Flags);

@@ -625,6 +625,12 @@ bool TailDuplicator::shouldTailDuplicate(bool IsSimple,
   unsigned InstrCount = 0;
   unsigned NumPhis = 0;
   for (MachineInstr &MI : TailBB) {
+    // CFIFixup requires prologue CFI instructions to dominate one another.
+    // Duplicating the prologue can reset the CFA at a framed successor.
+    if (MI.isCFIInstruction() && MI.getFlag(MachineInstr::FrameSetup) &&
+        TailBB.getParent()->getTarget().Options.EnableCFIFixup)
+      return false;
+
     // Non-duplicable things shouldn't be tail-duplicated.
     // CFI instructions are marked as non-duplicable, because Darwin compact
     // unwind info emission can't handle multiple prologue setups. In case of

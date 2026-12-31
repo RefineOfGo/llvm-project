@@ -1805,6 +1805,11 @@ def : Pat<(brind GPRJALRNonX7:$rs1), (PseudoBRIND GPRJALRNonX7:$rs1, 0)>;
 def : Pat<(brind (add GPRJALRNonX7:$rs1, simm12_lo:$imm12)),
           (PseudoBRIND GPRJALRNonX7:$rs1, simm12_lo:$imm12)>;
 
+// The entry guard reads the fixed TP slot and may call morestack.
+let hasSideEffects = 1, mayLoad = 1, mayStore = 1, isNotDuplicable = 1,
+    Uses = [X2, X4, X8, X1], Defs = [X5, X6] in
+def ROG_STACK_CHECK : Pseudo<(outs), (ins i64imm:$size), []>, Sched<[]>;
+
 // PseudoCALLReg is a generic pseudo instruction for calls which will eventually
 // expand to auipc and jalr while encoding, with any given register used as the
 // destination.

@@ -1005,6 +1005,13 @@ MachineInstr *RISCVInstrInfo::foldMemoryOperandImpl(
   return NewMI;
 }
 
+bool RISCVInstrInfo::isSchedulingBoundary(const MachineInstr &MI,
+                                          const MachineBasicBlock *MBB,
+                                          const MachineFunction &MF) const {
+  return MI.getOpcode() == RISCV::ROG_STACK_CHECK ||
+         TargetInstrInfo::isSchedulingBoundary(MI, MBB, MF);
+}
+
 void RISCVInstrInfo::movImm(MachineBasicBlock &MBB,
                             MachineBasicBlock::iterator MBBI,
                             const DebugLoc &DL, Register DstReg, uint64_t Val,
@@ -3890,7 +3897,8 @@ RISCVInstrInfo::getOutliningTypeImpl(const MachineModuleInfo &MMI,
       return outliner::InstrType::Illegal;
   }
 
-  if (isLPAD(MI))
+  // The guard must stay in the original entry until stack check expansion.
+  if (isLPAD(MI) || MI.getOpcode() == RISCV::ROG_STACK_CHECK)
     return outliner::InstrType::Illegal;
 
   return outliner::InstrType::Legal;

@@ -557,6 +557,34 @@ void RISCVFrameLowering::determineFrameLayout(MachineFunction &MF) const {
   }
 }
 
+void RISCVFrameLowering::adjustForROGPrologue(MachineFunction &MF,
+                                              MachineBasicBlock &Entry) const {
+  const auto &MFI = MF.getFrameInfo();
+  if (!STI.getTargetTriple().isRISCV64ROGLinuxGNU() ||
+      !MFI.needsSplitStackProlog())
+    return;
+
+  const auto *RVFI = MF.getInfo<RISCVMachineFunctionInfo>();
+  if (MFI.hasVarSizedObjects() || RVFI->getRVVStackSize())
+    report_fatal_error(
+        "RISC-V ROG stack checks require a fixed frame size in " +
+        MF.getName());
+  if (MF.getFunction().isVarArg() || RVFI->isVectorCall() ||
+      MF.getFunction().hasFnAttribute("interrupt") ||
+      STI.isRegisterReservedByUser(RISCV::X5) ||
+      STI.isRegisterReservedByUser(RISCV::X6) || Entry.isLiveIn(RISCV::X5) ||
+      Entry.isLiveIn(RISCV::X6))
+    report_fatal_error("Unsupported RISC-V ROG entry ABI in " + MF.getName());
+
+  uint64_t Size = getStackSizeWithRVVPadding(MF);
+  if (MFI.getMaxAlign() > getStackAlign())
+    Size += MFI.getMaxAlign().value() - getStackAlign().value();
+  BuildMI(Entry, Entry.begin(), DebugLoc(),
+          STI.getInstrInfo()->get(RISCV::ROG_STACK_CHECK))
+      .addImm(Size)
+      .setMIFlag(MachineInstr::FrameSetup);
+}
+
 // Returns the stack size including RVV padding (when required), rounded back
 // up to the required stack alignment.
 uint64_t RISCVFrameLowering::getStackSizeWithRVVPadding(

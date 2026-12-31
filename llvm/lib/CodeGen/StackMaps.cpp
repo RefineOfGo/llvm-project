@@ -923,6 +923,33 @@ void StackMaps::serializeToStackMapSectionPerFunction() {
          "per-function callsite count must cover all records");
 }
 
+namespace {
+// Compact stack maps distinguish the physical SP and FP even when
+// getFrameRegister() selects SP for a function without a frame pointer.
+struct ROGDwarfFrameRegs {
+  unsigned SP;
+  unsigned FP;
+
+  static ROGDwarfFrameRegs forTarget(const Triple &TT) {
+    if (TT.isAArch64ROGLinuxGNU())
+      return {31, 29}; // SP, X29
+    if (TT.isRISCV64ROGLinuxGNU())
+      return {2, 8}; // X2, X8
+    return {7, 6};   // RSP, RBP
+  }
+
+  using StackObject = StackMaps::FunctionInfo::StackObjectInfo;
+  StackObject::ROGStackObjectKind getObjectKind(unsigned Reg) const {
+    if (Reg == SP)
+      return StackObject::ROGStackObjectRsp;
+    if (Reg == FP)
+      return StackObject::ROGStackObjectRbp;
+    report_fatal_error(
+        "ROG stack object is not stack-pointer or frame-pointer relative");
+  }
+};
+} // namespace
+
 /// ROG compact stackmap 0x55: each function owns its roots, stack objects,
 /// deduplicated root/object bitmaps, and safepoint records. The root projection
 /// preserves the old location order and values. Objects from per-PC Direct
@@ -1035,12 +1062,8 @@ void StackMaps::emitCompactFunctionBlob(MCStreamer &OS, const MCSymbol *FnSym,
   // annotations that normalize to the same object. This also preserves owner
   // selection order when stack coloring maps several objects to one base.
   std::vector<Object> Objects;
-  // Compact stack maps encode a physical base even in functions where
-  // frame lowering selects SP as the frame register. Use the ABI's DWARF
-  // numbers for both bases, independent of the function's prologue.
-  const bool IsArm64 = OS.getContext().getTargetTriple().isAArch64ROGLinuxGNU();
-  const unsigned FPDwarfReg = IsArm64 ? 29 : 6;
-  const unsigned SPDwarfReg = IsArm64 ? 31 : 7;
+  const auto FrameRegs =
+      ROGDwarfFrameRegs::forTarget(OS.getContext().getTargetTriple());
   std::vector<uint32_t> DirectObjects(Dict.size(), UINT32_MAX);
   for (const Rec &R : Recs) {
     if (!R.Precise || R.Prologue)
@@ -1056,9 +1079,7 @@ void StackMaps::emitCompactFunctionBlob(MCStreamer &OS, const MCSymbol *FnSym,
     if (DirectObjects[Index] == UINT32_MAX)
       continue;
     const Slot &S = Dict[Index];
-    if (S.Reg != FPDwarfReg && S.Reg != SPDwarfReg)
-      report_fatal_error(IsArm64 ? "ROG stack object must be SP- or FP-relative"
-                                 : "ROG stack object must be RSP- or RBP-relative");
+    const auto Kind = FrameRegs.getObjectKind(S.Reg);
     // The frame bases are word aligned. Match stackmap_location's
     // inward alignment, using signed 64-bit offsets to avoid truncating an
     // i32 offset whose aligned successor is outside the i32 range.
@@ -1069,7 +1090,7 @@ void StackMaps::emitCompactFunctionBlob(MCStreamer &OS, const MCSymbol *FnSym,
     int64_t Bytes = std::max<uint32_t>(S.SizeFlags & ~WitnessFlag, 8);
     int64_t End = (Offset + Bytes) & ~int64_t(7);
     DirectObjects[Index] = checkedCount(Objects.size());
-    Objects.push_back({uint8_t(S.Reg == SPDwarfReg ? 1 : 2),
+    Objects.push_back({uint8_t(Kind),
                        checkedCount(End > Start ? (End - Start) / 8 : 0), Start,
                        S.Offset});
   }

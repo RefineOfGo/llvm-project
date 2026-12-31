@@ -525,6 +525,11 @@ public:
            getEnvironment() == GNU;
   }
 
+  bool isRISCV64ROGLinuxGNU() const {
+    return getArch() == riscv64 && isROG() && isOSLinux() &&
+           getEnvironment() == GNU;
+  }
+
   /// Get the parsed operating system type of this triple.
   OSType getOS() const { return OS; }
 

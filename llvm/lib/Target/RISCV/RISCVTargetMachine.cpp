@@ -126,6 +126,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
   initializeRISCVPostLegalizerCombinerPass(*PR);
   initializeMachineKCFILegacyPass(*PR);
   initializeRISCVDeadRegisterDefinitionsPass(*PR);
+  initializeRISCVExpandROGStackCheckPass(*PR);
   initializeRISCVLateBranchOptPass(*PR);
   initializeRISCVMakeCompressibleOptPass(*PR);
   initializeRISCVQCRelaxMarkingPass(*PR);
@@ -418,6 +419,7 @@ public:
   bool addRegBankSelect() override;
   bool addGlobalInstructionSelect() override;
   void addPreEmitPass() override;
+  void addPostBBSections() override;
   void addPreEmitPass2() override;
   void addPreSched2() override;
   void addMachineSSAOptimization() override;
@@ -588,8 +590,18 @@ void RISCVPassConfig::addPreEmitPass() {
   // basic block alignment. It must be done before Branch Relaxation to
   // prevent the adjusted offset exceeding the branch range.
   addPass(createRISCVIndirectBranchTrackingPass());
-  addPass(&BranchRelaxationPassID);
+  // ROG must wait for the guard and its growth block to be expanded.
+  if (!TM->getTargetTriple().isRISCV64ROGLinuxGNU())
+    addPass(&BranchRelaxationPassID);
   addPass(createRISCVMakeCompressibleOptPass());
+}
+
+void RISCVPassConfig::addPostBBSections() {
+  if (!TM->getTargetTriple().isRISCV64ROGLinuxGNU())
+    return;
+  addPass(createRISCVExpandROGStackCheckPass());
+  // The new guard can branch past the range of a conditional branch.
+  addPass(&BranchRelaxationPassID);
 }
 
 void RISCVPassConfig::addPreEmitPass2() {

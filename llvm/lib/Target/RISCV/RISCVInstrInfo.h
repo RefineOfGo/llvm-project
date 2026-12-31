@@ -146,6 +146,10 @@ public:
               MachineInstr::MIFlag Flag = MachineInstr::NoFlags,
               bool DstRenamable = false, bool DstIsDead = false) const;
 
+  bool isSchedulingBoundary(const MachineInstr &MI,
+                            const MachineBasicBlock *MBB,
+                            const MachineFunction &MF) const override;
+
   unsigned getInstSizeInBytes(const MachineInstr &MI) const override;
 
   bool analyzeBranch(MachineBasicBlock &MBB, MachineBasicBlock *&TBB,

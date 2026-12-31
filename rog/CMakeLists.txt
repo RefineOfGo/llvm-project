@@ -19,7 +19,7 @@ configure_lit_site_cfg(
   "ROG_BINARY_DIR"
   )
 
-set(ROG_TEST_DEPENDS ${LLVM_TEST_DEPENDS_COMMON} llc llvm-dwarfdump llvm-mc llvm-readelf llvm-readobj opt)
+set(ROG_TEST_DEPENDS ${LLVM_TEST_DEPENDS_COMMON} llc llvm-dwarfdump llvm-mc llvm-readelf llvm-readobj opt yaml2obj)
 if(TARGET lld)
   list(APPEND ROG_TEST_DEPENDS lld)
 endif()

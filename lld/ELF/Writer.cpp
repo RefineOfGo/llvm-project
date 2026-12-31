@@ -326,6 +326,7 @@ template <class ELFT> void Writer<ELFT>::run() {
     assignFileOffsetsBinary();
 
   setPhdrs();
+  verifyROGTLSReserve(ctx);
 
   // Handle --print-map(-M)/--Map and --cref. Dump them before checkSections()
   // because the files may be useful in case checkSections() or openFile()
@@ -2508,6 +2509,8 @@ template <class ELFT> void Writer<ELFT>::fixSectionAlignments() {
       pageAlign(ph.get());
       prev = ph.get();
     }
+
+  alignROGTLSReserve(ctx);
 }
 
 // Compute an in-file position for a given section. The file offset must be the

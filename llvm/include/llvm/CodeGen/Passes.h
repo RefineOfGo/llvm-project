@@ -379,9 +379,6 @@ LLVM_ABI extern char &MIRCanonicalizerID;
 /// memory operations.
 LLVM_ABI extern char &ImplicitNullChecksID;
 
-/// ROGStackCheckPreparing - Preparations for ROG Stack Check prologue.
-LLVM_ABI ModulePass *createROGStackCheckPreparingPass();
-
 /// GCMachineCodeAnalysis - Target-independent pass to mark safe points
 /// in machine code. Must be added very late during code generation, just
 /// prior to output, and importantly after all CFG transformations (such as

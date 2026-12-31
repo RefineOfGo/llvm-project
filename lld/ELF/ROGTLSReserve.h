@@ -14,6 +14,8 @@ struct Ctx;
 
 void maybeAddROGTLSReserve(Ctx &ctx);
 void placeROGTLSReserveAtEnd(Ctx &ctx);
+void alignROGTLSReserve(Ctx &ctx);
+void verifyROGTLSReserve(Ctx &ctx);
 } // namespace lld::elf
 
 #endif

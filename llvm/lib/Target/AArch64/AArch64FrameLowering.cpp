@@ -1256,10 +1256,6 @@ bool AArch64FrameLowering::enableFullCFIFixup(const MachineFunction &MF) const {
 uint64_t
 AArch64FrameLowering::getROGStackCheckSize(const MachineFunction &MF) const {
   const auto &MFI = MF.getFrameInfo();
-  if (!hasFP(MF))
-    report_fatal_error("AArch64 ROG stack checks require a frame pointer in " +
-                       MF.getName());
-
   const auto *AFI = MF.getInfo<AArch64FunctionInfo>();
   // morestack saves Q0-Q7 and the base AAPCS64 callee-saved registers.
   // Even a fixed-size frame can have scalable arguments or require full
@@ -1287,7 +1283,8 @@ AArch64FrameLowering::getROGStackCheckSize(const MachineFunction &MF) const {
   if (MFI.hasVarSizedObjects() || getSVEStackSize(MF))
     report_fatal_error("AArch64 ROG stack checks require a fixed frame size in " +
                        MF.getName());
-  if (getFPOffset(MF, 0).getFixed() != 16)
+  // The growth path creates its own frame record before the normal prologue.
+  if (hasFP(MF) && getFPOffset(MF, 0).getFixed() != 16)
     report_fatal_error("AArch64 ROG requires FP/LR at the top of the frame in " +
                        MF.getName());
 

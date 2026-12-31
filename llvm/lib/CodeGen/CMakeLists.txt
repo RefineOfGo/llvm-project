@@ -201,7 +201,6 @@ add_llvm_component_library(LLVMCodeGen
   RemoveRedundantDebugValues.cpp
   RenameIndependentSubregs.cpp
   ROGStackCheck.cpp
-  ROGStackCheckPreparing.cpp
   MachineStableHash.cpp
   MIRVRegNamerUtils.cpp
   MIRNamerPass.cpp

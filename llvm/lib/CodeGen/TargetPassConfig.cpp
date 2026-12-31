@@ -1097,7 +1097,6 @@ bool TargetPassConfig::addISelPasses() {
     addPass(createObjCARCContractPass());
   addPass(createPreISelIntrinsicLoweringPass());
   addPass(createExpandIRInstsPass(getOptLevel()));
-  addPass(createROGStackCheckPreparingPass());
   addPass(&GCLoweringID);
   addIRPasses();
 

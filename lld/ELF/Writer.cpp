@@ -2509,6 +2509,8 @@ template <class ELFT> void Writer<ELFT>::fixSectionAlignments() {
       pageAlign(ph.get());
       prev = ph.get();
     }
+
+  alignROGTLSReserve(ctx);
 }
 
 // Compute an in-file position for a given section. The file offset must be the

@@ -1,0 +1,31 @@
+# RUN: yaml2obj -DCLASS=ELFCLASS64 %s -o %t.o
+# RUN: ld.lld -e 0 %t.o -o %t
+# RUN: llvm-readelf -Sl %t | FileCheck %s
+# RUN: ld.lld -e 0 -pie %t.o -o %t.pie
+# RUN: llvm-readelf -Sl %t.pie | FileCheck %s
+# RUN: ld.lld -e 0 -shared %t.o -o %t.so
+# RUN: llvm-readelf -S %t.so | FileCheck %s --check-prefix=NONE
+# RUN: yaml2obj -DCLASS=ELFCLASS32 %s -o %t.32.o
+# RUN: ld.lld -e 0 %t.32.o -o %t.32
+# RUN: llvm-readelf -S %t.32 | FileCheck %s --check-prefix=NONE
+
+## RISC-V 64 places the first TLS byte at TP.
+# CHECK: .rog_tls_reserve PROGBITS [[START:[0-9a-f]+[048c]0]] {{[0-9a-f]+}} 000010 00 WAT
+# CHECK-NEXT: .tdata PROGBITS
+# CHECK: TLS {{0x[0-9a-f]+}} 0x[[START]] 0x[[START]] 0x000048 0x000048 R 0x40
+# NONE-NOT: .rog_tls_reserve
+# NONE: .tdata
+# NONE-NOT: .rog_tls_reserve
+
+--- !ELF
+FileHeader:
+  Class:   [[CLASS]]
+  Data:    ELFDATA2LSB
+  Type:    ET_REL
+  Machine: EM_RISCV
+Sections:
+  - Name:         .tdata
+    Type:         SHT_PROGBITS
+    Flags:        [ SHF_ALLOC, SHF_WRITE, SHF_TLS ]
+    AddressAlign: 64
+    Content:      '7B00000000000000'

@@ -17,7 +17,7 @@ config.name = "rog"
 config.test_format = lit.formats.ShTest(False)
 
 # suffixes: A list of file extensions to treat as test files.
-config.suffixes = [".ll", ".mir", ".s"]
+config.suffixes = [".ll", ".mir", ".s", ".yaml"]
 
 # excludes: A list of files/directories to exclude from the testsuite.
 config.excludes = ["CMakeLists.txt"]
@@ -32,5 +32,5 @@ config.test_exec_root = config.rog_obj_root
 llvm_config.with_environment("PATH", config.llvm_tools_dir, append_path=True)
 
 # Only register the tools actually used by the rog tests.
-tools = ["ld.lld", "llc", "llvm-dwarfdump", "llvm-mc", "llvm-readelf", "llvm-readobj", "opt", "FileCheck"]
+tools = ["ld.lld", "llc", "llvm-dwarfdump", "llvm-mc", "llvm-readelf", "llvm-readobj", "opt", "yaml2obj", "FileCheck"]
 llvm_config.add_tool_substitutions(tools, config.llvm_tools_dir)

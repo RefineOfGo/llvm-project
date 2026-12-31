@@ -20,6 +20,7 @@ add_llvm_component_library(LLVMRogTransforms
   LINK_COMPONENTS
   Analysis
   Core
+  Demangle
   InstCombine
   Support
   )

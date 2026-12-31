@@ -24,7 +24,7 @@ define void @checked() uwtable "frame-pointer"="all" "rog-stack-check" {
 ; CHECK-NEXT: .cfi_def_cfa wsp, 16
 ; CHECK-NEXT: .cfi_offset w29, -16
 ; CHECK-NEXT: .cfi_offset w30, -8
-; CHECK: sub fp, sp, #32
+; CHECK: sub fp, sp, #48
 ; CHECK: bl rog_morestack_abi
 ; CHECK-NEXT: ldp fp, lr, [sp], #16
 ; CHECK-NEXT: .cfi_def_cfa wsp, 0

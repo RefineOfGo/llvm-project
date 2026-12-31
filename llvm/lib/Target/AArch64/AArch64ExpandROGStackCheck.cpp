@@ -129,9 +129,11 @@ static void emitMorestack(const ROGStackCheck &Blocks,
         .addUse(AArch64::X16, RegState::Kill)
         .addImm(0);
   else
+    // Include the temporary FP/LR pair in the small-frame request so a
+    // zero-sized frame can use the same subtraction.
     BuildMI(&Grow, DL, TII->get(AArch64::SUBXri), AArch64::FP)
         .addUse(AArch64::SP)
-        .addImm(StackSize - 16)
+        .addImm(StackSize)
         .addImm(0);
   BuildMI(&Grow, DL, TII->get(AArch64::BL))
       .addExternalSymbol(kROGStackCheckFn)
@@ -159,6 +161,7 @@ bool AArch64ExpandROGStackCheck::runOnMachineFunction(MachineFunction &MF) {
 
   auto &Check = Blocks->Check;
   auto &Grow = Blocks->Grow;
+  Grow.addLiveIn(AArch64::FP);
   Grow.addLiveIn(AArch64::LR);
   const auto &ST = MF.getSubtarget<AArch64Subtarget>();
   // Synchronous CFI can still describe the preceding block's spills.

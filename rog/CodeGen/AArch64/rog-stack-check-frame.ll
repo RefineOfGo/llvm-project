@@ -2,8 +2,8 @@
 ; RUN: llc -O3 -verify-machineinstrs -basic-block-sections=all -filetype=obj < %s -o /dev/null
 target triple = "aarch64-rog-linux-gnu"
 
-; The normal prologue and the temporary growth record both see the same
-; incoming arguments at FP + 16. Only the growth edge calls morestack.
+; Incoming arguments are at FP + 16 in the body and SP + 16 after the
+; temporary push on the growth edge. Only the growth edge calls morestack.
 define rogcc void @grow(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h, i64 %i) uwtable "frame-pointer"="all" "rog-stack-check" gc "rog" {
 ; CHECK-LABEL: grow:
 ; CHECK-NOT: stp
@@ -19,7 +19,7 @@ define rogcc void @grow(i64 %a, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, 
 ; CHECK-NEXT: .cfi_def_cfa wsp, 16
 ; CHECK-NEXT: .cfi_offset w29, -16
 ; CHECK-NEXT: .cfi_offset w30, -8
-; CHECK: sub fp, sp, #0
+; CHECK: sub fp, sp, #16
 ; CHECK: bl rog_morestack_abi
 ; CHECK-NEXT: [[RET:\.Ltmp[0-9]+]]:
 ; CHECK-NEXT: ldp fp, lr, [sp], #16
@@ -47,7 +47,7 @@ define rogcc void @test_eh(i1 %cond) uwtable "rog-stack-check" "frame-pointer"="
 ; CHECK: bl recover
 ; CHECK: ret
 ; CHECK: stp fp, lr, [sp, #-16]!
-; CHECK: sub fp, sp, #0
+; CHECK: sub fp, sp, #16
 ; CHECK: bl rog_morestack_abi
 entry:
   br i1 %cond, label %try, label %normal
@@ -120,7 +120,7 @@ define void @shrink_wrapped(i1 %cond) uwtable "frame-pointer"="all" "rog-stack-c
 ; CHECK: bl normal_call
 ; CHECK: ret
 ; CHECK: stp fp, lr, [sp, #-16]!
-; CHECK: sub fp, sp, #0
+; CHECK: sub fp, sp, #16
 ; CHECK: bl rog_morestack_abi
 ; CHECK-NEXT: ldp fp, lr, [sp], #16
 ; CHECK-NEXT: .cfi_def_cfa wsp, 0
@@ -143,7 +143,7 @@ define rogcc ptr @getlr() uwtable "frame-pointer"="all" "rog-stack-check" {
 ; CHECK: mov x0, lr
 ; CHECK: [[GROW]]:
 ; CHECK: stp fp, lr, [sp, #-16]!
-; CHECK: sub fp, sp, #0
+; CHECK: sub fp, sp, #16
 ; CHECK: bl rog_morestack_abi
 ; CHECK-NEXT: ldp fp, lr, [sp], #16
 ; CHECK-NEXT: .cfi_def_cfa wsp, 0

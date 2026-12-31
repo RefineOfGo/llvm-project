@@ -28,7 +28,7 @@ declare void @normal_call()
 ; AFTER: frame-setup STPXpre killed $x20, killed $x19
 ; AFTER: bb.[[GROW]]:
 ; AFTER: STPXpre $fp, $lr, $sp, -2
-; AFTER: $fp = SUBXri $sp, 16, 0
+; AFTER: $fp = SUBXri $sp, 32, 0
 ; AFTER-NEXT: BL &rog_morestack_abi, implicit-def $lr, implicit $sp, implicit killed $fp
 ; AFTER-NEXT: {{.*}}LDPXpost $sp, 2
 ; AFTER: B %bb.[[BODY]]
@@ -51,7 +51,7 @@ declare void @normal_call()
 ; SYNC-NEXT: .cfi_def_cfa wsp, 16
 ; SYNC-NEXT: .cfi_offset w29, -16
 ; SYNC-NEXT: .cfi_offset w30, -8
-; SYNC: sub fp, sp, #16
+; SYNC: sub fp, sp, #32
 ; SYNC: bl rog_morestack_abi
 
 define rogcc void @split(i1 %cond) uwtable "rog-stack-check" "frame-pointer"="all" personality ptr @personality {
@@ -74,7 +74,7 @@ define rogcc void @split(i1 %cond) uwtable "rog-stack-check" "frame-pointer"="al
 ; CHECK-NEXT: .cfi_def_cfa wsp, 16
 ; CHECK-NEXT: .cfi_offset w29, -16
 ; CHECK-NEXT: .cfi_offset w30, -8
-; CHECK: sub fp, sp, #16
+; CHECK: sub fp, sp, #32
 ; CHECK-NOT: .cfi_offset w19
 ; CHECK: bl rog_morestack_abi
 ; CHECK-NEXT: ldp fp, lr, [sp], #16
@@ -91,7 +91,7 @@ define rogcc void @split(i1 %cond) uwtable "rog-stack-check" "frame-pointer"="al
 ; SECTIONS-NEXT: .cfi_def_cfa wsp, 16
 ; SECTIONS-NEXT: .cfi_offset w29, -16
 ; SECTIONS-NEXT: .cfi_offset w30, -8
-; SECTIONS: sub fp, sp, #16
+; SECTIONS: sub fp, sp, #32
 ; SECTIONS: bl rog_morestack_abi
 ; SECTIONS: .cfi_endproc
 ; SECTIONS-LABEL: split.__part.1:
